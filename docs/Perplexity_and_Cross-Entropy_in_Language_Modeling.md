@@ -220,7 +220,7 @@ $$
 z_t = W_U h_t \in \mathbb{R}^{V}
 $$
 
-In most small GPT-style models $W\_U$ is tied to (shares storage with) the token-embedding matrix. The softmax turns logits into a probability distribution:
+The matrix $W\_U \in \mathbb{R}^{V \times d}$ is often called the **unembedding**; how it relates to the token-embedding matrix is discussed at the end of this section. The softmax turns logits into a probability distribution:
 
 $$
 q_\theta(v \mid x_{\le t}) = \mathrm{softmax}(z_t)_v = \frac{\exp(z_{t,v})}{\sum_{u=1}^{V} \exp(z_{t,u})}
@@ -235,6 +235,64 @@ flowchart LR
     Z --> SM["Softmax<br/>V probabilities summing to 1"]
     SM --> NLL["Minus log probability<br/>of the true next token"]
 ```
+
+**The unembedding versus the token-embedding matrix.** The model touches the vocabulary twice: once at the input, to turn token ids into vectors, and once at the output, to turn the final hidden state into a score for every token. Each end has a $V \times d$ matrix. Write $E$ for the token-embedding matrix at the input and $W\_U$ for the unembedding at the output.
+
+| | Token embedding $E$ | Unembedding $W\_U$ (the LM head) |
+|---|---|---|
+| Where it sits | Input, before the first block | Output, after the final norm |
+| Operation | Row lookup: token id to a vector | Matrix-vector product: hidden state to scores |
+| Shape | $V \times d$ | $V \times d$ |
+| Question it answers | What does token $v$ mean, as a vector? | How well does each token fit as the next one? |
+
+The input lookup is a one-hot vector times $E$, which simply selects row $v$, written $E\_v$:
+
+$$
+x = E^{\top} \mathrm{onehot}(v) = E_v
+$$
+
+At the output, the logit for token $v$ is the dot product of the hidden state with row $v$ of $W\_U$:
+
+$$
+z_{t,v} = (W_U)_v^{\top} h_t
+$$
+
+So each row of $W\_U$ is an output vector for one token, and a token scores high when the final hidden state points in the same direction as that row.
+
+**Untied** means $E$ and $W\_U$ are two independent parameter matrices. **Tied** means they are the same tensor, so each token has one vector that is used both to read it in and to score it as the next token:
+
+$$
+W_U = E \quad \Rightarrow \quad z_{t,v} = E_v^{\top} h_t
+$$
+
+With tying, the logit is the similarity between the hidden state and the token's own input embedding. In PyTorch it is one assignment, because `nn.Embedding(V, d).weight` and `nn.Linear(d, V).weight` both have shape `(V, d)`; the `TinyGPT` class in §7.7 does exactly this:
+
+```python
+self.lm_head.weight = self.tok_emb.weight  # one tensor, used at both ends
+```
+
+```mermaid
+flowchart LR
+    ID["Token id v"] --> LOOK["Lookup: row v of E"]
+    LOOK --> BLK["Transformer blocks"]
+    BLK --> H["Final hidden state h_t"]
+    H --> DOT["Dot product with every row of E<br/>gives V logits"]
+    LOOK -.-|"same tensor E when tied"| DOT
+```
+
+Autograd adds the gradients from both uses into the shared tensor, so it learns from the input side and the output side at once:
+
+$$
+\frac{\partial \mathcal{L}}{\partial E} = \frac{\partial \mathcal{L}}{\partial E_{\mathrm{input}}} + \frac{\partial \mathcal{L}}{\partial W_U}
+$$
+
+Why small models usually tie:
+
+- **Parameter savings.** Tying removes $V \times d$ parameters. For the 8K-vocabulary configuration in §7.7 that is about 4.2M of 29.7M. With GPT-2's 50,257-token vocabulary at width 384 it is 19.3M: an otherwise identical untied model would have about 49.2M parameters instead of 29.9M.
+- **Better vectors for rare tokens.** At the input, a token's row is updated only when the token appears. At the output, every row receives a gradient on every step, because each wrong candidate is pushed down in proportion to its probability (§4.4). Tying lets rare tokens benefit from that constant output-side signal.
+- **Mild regularization.** Forcing one vector to serve both roles constrains the model, which tends to help at small scale.
+
+Why large models often untie: the two roles are related but not identical. The input vector has to say what a token means; the output vector has to say when the token is likely to come next. With billions of parameters, the saving no longer matters and the extra flexibility does, so many large models keep the matrices separate (Llama 2 7B, for example), while GPT-2 and the small Llama 3.2 models (1B and 3B) keep them tied. The name $W\_U$ comes from the interpretability literature, where the input embedding is often written $W\_E$.
 
 ---
 
