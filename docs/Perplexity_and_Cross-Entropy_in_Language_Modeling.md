@@ -245,11 +245,13 @@ flowchart LR
 | Shape | $V \times d$ | $V \times d$ |
 | Question it answers | What does token $v$ mean, as a vector? | How well does each token fit as the next one? |
 
-The input lookup is a one-hot vector times $E$, which simply selects row $v$, written $E\_v$:
+Here $v$ is a **token id**: an integer index into the vocabulary, from 1 to $V$ in the math (0 to $V-1$ in code). $\mathrm{onehot}(v)$ is a length-$V$ vector with a 1 at position $v$ and zeros everywhere else. The input lookup multiplies it by $E^{\top}$, which simply selects row $v$, written $E\_v$:
 
 $$
 x = E^{\top} \mathrm{onehot}(v) = E_v
 $$
+
+In code no multiplication happens; `nn.Embedding` just indexes `E[v]`. At the input, $v$ is one specific token, the one actually at that position ($x\_t$ in §3.2's notation). For example, " cat" has id 3797 in the GPT-2 tokenizer, so reading it fetches row 3797 of $E$.
 
 At the output, the logit for token $v$ is the dot product of the hidden state with row $v$ of $W\_U$:
 
@@ -257,7 +259,9 @@ $$
 z_{t,v} = (W_U)_v^{\top} h_t
 $$
 
-So each row of $W\_U$ is an output vector for one token, and a token scores high when the final hidden state points in the same direction as that row.
+Here $v$ plays a different role: it is a **candidate** next token and runs over the whole vocabulary. The model computes one score for every $v$, and the loss then looks only at the score of the true next token $x\_{t+1}$. So the same symbol names a token id at both ends: at the input it is the token you have, at the output it is each token you might predict.
+
+Each row of $W\_U$ is therefore an output vector for one token, and a token scores high when the final hidden state points in the same direction as that row.
 
 **Untied** means $E$ and $W\_U$ are two independent parameter matrices. **Tied** means they are the same tensor, so each token has one vector that is used both to read it in and to score it as the next token:
 
