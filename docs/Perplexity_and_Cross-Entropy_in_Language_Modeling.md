@@ -32,6 +32,7 @@
   - [5.5 The irreducible floor](#55-the-irreducible-floor)
   - [5.6 Reading loss differences as perplexity ratios](#56-reading-loss-differences-as-perplexity-ratios)
   - [5.7 Tokenizer dependence, bits per byte, and word-level perplexity](#57-tokenizer-dependence-bits-per-byte-and-word-level-perplexity)
+  - [5.8 What the floor says about the corpus](#58-what-the-floor-says-about-the-corpus)
 - [6. Computing perplexity correctly](#6-computing-perplexity-correctly)
   - [6.1 Token-weighted averaging](#61-token-weighted-averaging)
   - [6.2 Evaluation mode and no_grad](#62-evaluation-mode-and-no_grad)
@@ -103,7 +104,8 @@ The symbols below are defined where they first appear; this list collects them i
 | $H(p)$ | Entropy of $p$ | §2.2 | `H_p` |
 | $H(p, q)$ | Cross-entropy of model $q$ on data from $p$ | §2.3 | `H_pq` |
 | $D\_{\mathrm{KL}}(p \parallel q)$ | KL divergence from $p$ to $q$ | §2.4 | `KL` |
-| $H\_{\mathrm{rate}}$ | Entropy rate of the data source: the irreducible loss per token | §5.5, §8 | `H_rate` |
+| $H\_{\mathrm{rate}}$ | Entropy rate of the data source: the irreducible loss per token | §5.5, §5.8, §8 | `H_rate` |
+| $H\_T$ | Floor for a model that sees only the last $T$ tokens; at least $H\_{\mathrm{rate}}$ | §5.8 | — |
 | $V$ | Vocabulary size | §2.2 onward | `vocab_size`, `V` |
 | $x\_t$ | Token id at position $t$; $x\_{\lt t}$ and $x\_{\le t}$ are the prefixes before and up to $t$ | §3 | `x[:, t]`, `idx` |
 | $y\_t$ | Target at position $t$, the next token: $y\_t = x\_{t+1}$ | §3.2, §4 | `y[:, t]`, `targets` |
@@ -143,7 +145,7 @@ The symbols below are defined where they first appear; this list collects them i
 | $\mathrm{PPL}$ | Perplexity: $\exp(\mathcal{L})$ | §5 | `val_ppl`, `ppl` |
 | $\mathrm{PPL}\_{\min}$ | Lowest achievable perplexity: $\exp(H\_{\mathrm{rate}})$ | §5.5 | `math.exp(H_rate)` (§8) |
 | $\mathrm{PPL}\_{\mathrm{word}}$ | Word-level perplexity | §5.7 | — |
-| $\mathrm{BPB}$ | Bits per byte, a tokenizer-independent loss | §5.7 | — |
+| $\mathrm{BPB}$ | Bits per byte, a tokenizer-independent loss | §5.7, §5.8 | — |
 | $N\_{\mathrm{bytes}}$, $N\_{\mathrm{words}}$ | Counts of UTF-8 bytes and of words in the same text | §5.7 | — |
 
 **Training and optimization**
@@ -170,7 +172,7 @@ The symbols below are defined where they first appear; this list collects them i
 | $C$ | Training compute in FLOPs: $C \approx 6 N D$ | §9.4, §10.2 | `C` (in `compute_optimal`) |
 | $L(N, D)$ | Predicted final validation loss for size $N$ and $D$ tokens | §10 | `chinchilla_loss(N, D, ...)`; observed values `L` |
 | $N\_c$, $D\_c$, $\alpha\_N$, $\alpha\_D$ | Constants of the Kaplan fit | §10.1 | — |
-| $E$, $A$, $B$, $\alpha$, $\beta$ | Constants of the Chinchilla fit: irreducible loss, size and data coefficients, and their exponents | §10.2, §10.6 | `E`, `A`, `B`, `alpha`, `beta` |
+| $E$, $A$, $B$, $\alpha$, $\beta$ | Constants of the Chinchilla fit: irreducible loss, size and data coefficients, and their exponents | §5.8, §10.2, §10.6 | `E`, `A`, `B`, `alpha`, `beta` |
 | $N\_{\mathrm{opt}}$, $D\_{\mathrm{opt}}$ | Compute-optimal size and token count for a budget $C$ | §10.2 | `N_opt`; `n_opt`, `d_opt` |
 | $G$ | Constant in the compute-optimal split | §10.2 | `G` |
 
@@ -611,7 +613,7 @@ $$
 \mathrm{PPL}_{\min} = \exp(H_{\mathrm{rate}})
 $$
 
-Natural language has a positive entropy rate (the same prefix can be continued in many valid ways), so perplexity never reaches 1 on real text, and the curve flattens as the model approaches the floor. On real data you do not know the floor; in §8 we construct a corpus whose floor is known exactly (7.01) and watch a tiny model approach it (7.10).
+Natural language has a positive entropy rate (the same prefix can be continued in many valid ways), so perplexity never reaches 1 on real text, and the curve flattens as the model approaches the floor. On real data you do not know the floor; in §8 we construct a corpus whose floor is known exactly (7.01) and watch a tiny model approach it (7.10). Section 5.8 explains what the floor says about the corpus itself.
 
 ### 5.6 Reading loss differences as perplexity ratios
 
@@ -651,6 +653,68 @@ $$
 $$
 
 Bits per byte is the standard for comparing models trained with different tokenizers. Within one project, with one fixed tokenizer and one fixed validation set, per-token perplexity is perfectly fine and is what you should log.
+
+### 5.8 What the floor says about the corpus
+
+The floor of §5.5 belongs to the data, not to any model. Once the source of the text and the tokenizer are fixed, it is fixed too, and it differs from one corpus to the next. The single number $H\_{\mathrm{rate}}$ summarizes how predictable an entire corpus is. This subsection explains what that number means, what moves it, and how to compare it across corpora.
+
+**From one distribution to a whole corpus.** The entropy $H(p)$ of §2.2 belongs to a single distribution. A text source has a different next-token distribution $p(\cdot \mid x\_{\lt t})$ at every position, each with its own entropy. After "Once upon a" the next token is almost certainly "time", so that entropy is close to zero. At the start of a new sentence it is large. The entropy rate is the average of these entropies over the contexts the source produces:
+
+$$
+H_{\mathrm{rate}} = \mathbb{E}_{x_{\lt t}}\left[H\left(p(\cdot \mid x_{\lt t})\right)\right]
+$$
+
+For a stationary source the average is taken far enough into the text that the beginning no longer matters. It then equals the entropy of the joint distribution of a long text divided by its length (Cover and Thomas, chapter 4). The Markov chain of §8 is the simplest case. Its context shrinks to the current token, so the average runs over the rows of the transition matrix, weighted by how often each token occurs.
+
+**Three readings of the same number.**
+
+- **Genuine choice.** $H\_{\mathrm{rate}}$ is how much choice remains about the next token for someone who knows exactly how the text was produced and has read everything before it. That reader knows the true conditional distributions but not the author's intentions, so what remains is the author's freedom to continue in more than one valid way. Its exponential, $\mathrm{PPL}\_{\min}$, counts that choice as a number of equally likely options (§5.3).
+- **Average surprise.** It is the expected surprisal (§2.1) of the next token under the true process: how surprising the corpus is, on average, to an ideal reader.
+- **Incompressible content.** By the source coding theorem (§2.2), $H\_{\mathrm{rate}}$ in bits is the fewest bits per token that any lossless compressor can achieve on text from this source. The link to language modeling is direct. A model with loss $\mathcal{L}$, combined with arithmetic coding, compresses text to about $\mathcal{L} / \ln 2$ bits per token (Delétang et al., 2024). Lowering the loss is learning to compress the corpus, and the floor is the part no compressor can remove.
+
+**What raises and lowers it.**
+
+- **Narrow sources are predictable.** TinyStories was generated by GPT-3.5 and GPT-4 using only words a young child would understand (Eldan and Li, 2023), with a small set of plot shapes and stock phrases. Most next tokens are nearly forced.
+- **Diverse sources are not.** Web text mixes topics, registers, names, numbers, URLs, code, and several languages. Names, numbers, and identifiers are expensive: no amount of context makes a phone number predictable.
+- **Repetition lowers it.** Boilerplate, templates, and near-duplicates are cheap to predict once seen. Spam is often templated, so low-quality text does not necessarily raise the floor. Unpredictable text does.
+- **Mixing sources averages it.** The floor of a mixture of corpora is close to the token-weighted average of their floors. The extra cost of working out which source a document came from is paid once per document and spread over all its tokens. Changing the mixture weights therefore moves the floor of both the training and the validation data.
+
+**It depends on the tokenizer and the context length.** The rate is measured per token, so it changes with the tokenizer just as perplexity does (§5.7). To compare corpora, replace $\mathcal{L}$ with $H\_{\mathrm{rate}}$ in the bits-per-byte formula of §5.7, using each corpus's own bytes per token.
+
+The rate also assumes the reader sees the whole past. A model with a context of $T$ tokens can at best match the true distribution given only the last $T$ tokens. Write $H\_T$ for the average entropy of that distribution. On average, conditioning on more text never increases entropy, so
+
+$$
+H_{\mathrm{rate}} \le H_T
+$$
+
+and $H\_T$ falls toward $H\_{\mathrm{rate}}$ as $T$ grows. For a model with a short context the relevant floor is $H\_T$. Text with long-range structure, such as a story that names its characters in the first paragraph, pays the most for a short context.
+
+**It can only be bounded from above.** Nobody knows the true $p$, so the floor of a real corpus is never measured directly. There are three kinds of estimate:
+
+- **Any trained model.** By §5.5, every model's expected loss on held-out text from the source is at least $H\_{\mathrm{rate}}$. Every validation loss is therefore an upper bound, and better models give tighter bounds. The bound needs held-out text: a model that memorizes its training set can push its *training* loss below the floor.
+- **Scaling-law extrapolation.** The constant $E$ of the Chinchilla fit (§10.2) estimates the floor of MassiveText under its tokenizer by extrapolating to unlimited model size and data. It inherits the uncertainty of the fit: the Hoffmann and Epoch AI fits put it at 1.69 and 1.82 nats per token.
+- **Human prediction.** Shannon (1951) had people guess English text one letter at a time. Given about 100 letters of context, he estimated the entropy of printed English at between 0.6 and 1.3 bits per letter.
+
+**Worked comparison: TinyStories and OpenWebText.** Published models give upper bounds for both corpora. Converting to bits per byte removes the tokenizer difference. The bytes per token below were measured on 100 documents of each corpus with each model's tokenizer.
+
+| Corpus | Model | Parameters | Loss, nats per token | Tokenizer | Bytes per token | Bits per byte |
+|---|---|---|---|---|---|---|
+| OpenWebText | GPT-2 XL, evaluated as released | 1.5B | 2.54 | GPT-2, 50,257 tokens | 4.46 | 0.82 |
+| OpenWebText | nanoGPT reproduction of GPT-2 small | 124M | 2.85 | GPT-2, 50,257 tokens | 4.46 | 0.92 |
+| TinyStories | llama2.c `stories110M` | 110M | 0.760 | Llama 2, 32,000 tokens | 3.73 | 0.29 |
+| TinyStories | llama2.c `stories15M` | 15M | 1.072 | Llama 2, 32,000 tokens | 3.73 | 0.41 |
+
+The OpenWebText losses are from the nanoGPT README and the TinyStories losses from the llama2.c README. Three readings:
+
+- GPT-2 XL bounds the OpenWebText floor at 2.54 nats per token, a perplexity of at most 12.7. GPT-2 was trained on OpenAI's WebText, not on OpenWebText, so this bound is loose.
+- The TinyStories floor is at most 0.29 bits per byte. Counted in GPT-2 tokens, that is at most about 2.3 equally likely choices per token, against at most 12.7 for OpenWebText.
+- Two upper bounds alone cannot order the true floors. Models of the same size are the fairer comparison: at 110M to 124M parameters, TinyStories costs about a third as many bits per byte as OpenWebText (0.29 against 0.92). Even the 15M TinyStories model encodes its corpus more cheaply per byte than GPT-2 XL encodes OpenWebText.
+
+**Why this matters when training.**
+
+- **Data choices move the floor; model choices do not.** Deduplication, filtering, mixture weights, and the tokenizer change $H\_{\mathrm{rate}}$. Model size, training tokens, and the optimizer change only the KL term above it (§5.5). The context length decides which floor, $H\_T$, applies.
+- **A loss on one corpus says nothing about a model trained on another.** A lower loss on corpus A than on corpus B, even in bits per byte, may only mean that A is more predictable.
+- **A narrow corpus leaves less to learn.** This is why the TinyStories models of §10.5 write fluent English with only a few million parameters.
 
 ---
 
@@ -1586,6 +1650,7 @@ In the same experiment, a narrower grid of 12 runs (3M to 30M parameters, 100M t
 - **Perplexity** is the exponential of that mean loss in nats. It is the effective number of equally likely next tokens the model is choosing between. It starts near the vocabulary size at initialization, can never go below the exponential of the data's entropy rate, and changes multiplicatively: a drop of $\Delta$ nats divides perplexity by $e^{\Delta}$.
 - **The training loop** lowers perplexity by repeatedly estimating the gradient of the mean cross-entropy on a batch and stepping against it with AdamW, under a warmup and cosine learning-rate schedule, with gradient clipping, accumulation, and bf16 autocast. Validation perplexity on fixed held-out tokens, computed with token-weighted averaging in eval mode, is the number to track and to select checkpoints by.
 - **Perplexity is tokenizer-specific.** Compare models with different tokenizers in bits per byte.
+- **The floor belongs to the corpus.** The entropy rate measures how predictable the data source is. Data and tokenizer choices move it; model choices do not. Models can only bound it from above, and it differs widely between corpora: at the same model size, TinyStories needs about a third of the bits per byte that OpenWebText does.
 - **Scaling laws** predict final loss from parameters and tokens as a floor plus two power-law terms. The form and the roughly 20 tokens per parameter transfer between setups; the constants do not. Fit them to a spread of your own small runs, trust the predicted surface rather than the individual constants, and extrapolate only a few times beyond your largest run.
 
 ---
@@ -1608,3 +1673,6 @@ In the same experiment, a narrower grid of 12 runs (3M to 30M parameters, 100M t
 14. N. Muennighoff et al., "Scaling Data-Constrained Language Models," NeurIPS 2023. [arXiv:2305.16264](https://arxiv.org/abs/2305.16264). The value of repeated epochs.
 15. S. Biderman et al., "Pythia: A Suite for Analyzing Large Language Models Across Training and Scaling," ICML 2023. [arXiv:2304.01373](https://arxiv.org/abs/2304.01373).
 16. R. Eldan and Y. Li, "TinyStories: How Small Can Language Models Be and Still Speak Coherent English?" 2023. [arXiv:2305.07759](https://arxiv.org/abs/2305.07759).
+17. C. E. Shannon, "Prediction and Entropy of Printed English," *Bell System Technical Journal*, 1951. The human-prediction estimate of English entropy in §5.8.
+18. G. Delétang et al., "Language Modeling Is Compression," ICLR 2024. [arXiv:2309.10668](https://arxiv.org/abs/2309.10668). Language models as lossless compressors via arithmetic coding.
+19. A. Karpathy, llama2.c. [github.com/karpathy/llama2.c](https://github.com/karpathy/llama2.c). The TinyStories models and validation losses in §5.8.
