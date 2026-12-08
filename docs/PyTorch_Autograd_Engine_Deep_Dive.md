@@ -165,7 +165,7 @@ flowchart LR
 
 ### 2.3 Why reverse-mode dominates deep learning
 
-Consider a neural network with $P \approx 10^8$ parameters producing a scalar loss $\mathcal{L}$. The Jacobian $\partial \mathcal{L} / \partial \theta$ has shape $(1, P)$: **one output, $P$ inputs**.
+Consider a neural network with $P \approx 10^8$ parameters producing a scalar loss $\mathcal{L}$. The Jacobian $\partial \mathcal{L} / \partial \theta$ has shape $(1, P)$: **one output** and $P$ inputs.
 
 - **Forward mode** would need $P$ separate forward passes (one per input coordinate) to fill in all $P$ derivatives — computationally prohibitive.
 - **Reverse mode** needs *one* forward pass to cache activations and *one* backward pass seeded with $\bar{\mathcal{L}} = 1$, producing all $P$ gradients in a single reverse traversal.
@@ -452,8 +452,8 @@ $$
 
 Two things worth noting:
 
-1. **The gradient into $W$ is a sum over the batch.** Each sample in the batch contributes an outer product $\bar{y}\_i x\_i^\top$; autograd sums them via the matmul.
-2. **The gradient into $b$ is a sum over the batch too**, since $b$ was broadcast across the batch dimension in the forward pass (§5.3).
+1. **Batch sum for the weight.** The gradient into $W$ is a sum over the batch. Each sample in the batch contributes an outer product $\bar{y}\_i x\_i^\top$; autograd sums them via the matmul.
+2. **Batch sum for the bias.** The gradient into $b$ is a sum over the batch too, since $b$ was broadcast across the batch dimension in the forward pass (§5.3).
 
 Verified explicitly in PyTorch:
 
@@ -581,7 +581,7 @@ $$
 
 Assuming autograd has propagated the loss backward through the residual and LayerNorm above MHA, we receive the cotangent $\overline{\mathrm{MHA}(H)} \in \mathbb{R}^{T \times d}$ at the output projection. We now walk backward.
 
-**Step 1 — Output projection $W\_O$.** Let $C = \mathrm{Concat}(O^{(1)}, \ldots, O^{(h)}) \in \mathbb{R}^{T \times d}$. Then $\mathrm{MHA}(H) = C W\_O$, so:
+**Step 1 — Output projection.** Let $C = \mathrm{Concat}(O^{(1)}, \ldots, O^{(h)}) \in \mathbb{R}^{T \times d}$. Then $\mathrm{MHA}(H) = C W\_O$, so:
 
 $$
 \bar{W}_O = C^\top \overline{\mathrm{MHA}(H)}, \quad \bar{C} = \overline{\mathrm{MHA}(H)} W_O^\top
@@ -623,10 +623,10 @@ The three contributions to $\bar{H}$ from a single head are summed (§4.4) — t
 
 ### 8.2 The softmax Jacobian and position coupling
 
-Look at Step 3 again. The softmax VJP for row $t$ mixes every key position $t' \in \{1, \ldots, T\}$ within that row:
+Look at Step 3 again. The softmax VJP for row $t$ mixes every key position $t' \in \lbrace 1, \ldots, T \rbrace$ within that row:
 
 $$
-\bar{S}^{(i)}_{t, t'} = A^{(i)}_{t, t'} \left( \bar{A}^{(i)}_{t, t'} - \sum_{u=1}^{T} A^{(i)}_{t, u} \bar{A}^{(i)}_{t, u} \right)
+\bar{S}^{(i)}_{t, t'} = A^{(i)}_{t, t'} \left( {\bar{A}^{(i)}_{t, t'}} - \sum_{u=1}^{T} {A^{(i)}_{t, u}} {\bar{A}^{(i)}_{t, u}} \right)
 $$
 
 Two important consequences:
@@ -642,7 +642,7 @@ $$
 A^{(i)}_{t, t'} = 0 \quad \text{for all } t' > t
 $$
 
-Because $A^{(i)}\_{t, t'}$ is zero, the softmax VJP formula (§8.2) gives $\bar{S}^{(i)}\_{t, t'} = 0$ for those positions. **No gradient flows from query position $t$ to key/value position $t' > t$.** The causal constraint is bidirectional: it prevents future tokens from being seen forward *and* prevents past losses from updating future-position weights backward.
+Because $A^{(i)}\_{t, t'}$ is zero, the softmax VJP formula (§8.2) gives $\bar{S}^{(i)}\_{t, t'} = 0$ for those positions. **No gradient flows to later positions.** Nothing flows from query position $t$ to key/value position $t' > t$. The causal constraint is bidirectional: it prevents future tokens from being seen forward *and* prevents past losses from updating future-position weights backward.
 
 This is essential for autoregressive training: if the mask leaked in either direction, the model would learn from information that would not be available at inference time.
 
