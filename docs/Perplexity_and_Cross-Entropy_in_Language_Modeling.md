@@ -284,11 +284,33 @@ flowchart LR
     LOOK -.-|"same tensor E when tied"| DOT
 ```
 
-Autograd adds the gradients from both uses into the shared tensor, so it learns from the input side and the output side at once:
+**How a tied matrix gets its gradient.** With tying, the loss depends on $E$ along two paths. On the input path, $E$ supplies the embeddings that flow through the blocks and become the hidden states $H(E) = (h\_1, \dots, h\_T)$. On the output path, $E$ multiplies those hidden states directly to produce the logits. Write $G(W, H)$ for the cross-entropy of the logits $W h\_t$, viewed as a function of two separate arguments. The training loss is that function with $E$ plugged into both slots:
 
 $$
-\frac{\partial \mathcal{L}}{\partial E} = \frac{\partial \mathcal{L}}{\partial E_{\mathrm{input}}} + \frac{\partial \mathcal{L}}{\partial W_U}
+\mathcal{L}(E) = G(E, H(E))
 $$
+
+Because $E$ appears twice, the total derivative is the ordinary multivariable chain rule, with one term per path:
+
+$$
+\frac{d\mathcal{L}}{dE} = \underbrace{\frac{\partial G}{\partial W}}_{\text{output path}} + \underbrace{\frac{\partial G}{\partial H} \frac{\partial H}{\partial E}}_{\text{input path}}
+$$
+
+Both partial derivatives of $G$ are evaluated at $W = E$ and $H = H(E)$. This is the same rule as for any function in which a variable appears twice: if $f(x) = g(x, x)$, then $f'(x)$ is the partial derivative of $g$ in its first slot plus the partial derivative in its second slot. For example, $f(x) = x \sin x$ gives $\sin x + x \cos x$; the product rule is a special case.
+
+Row by row, the two terms look quite different. On the output path, position $t$ contributes to row $v$ using the logit gradient from §4.4:
+
+$$
+\frac{\partial \ell_t}{\partial (W_U)_v} = \left( q_\theta(v \mid x_{\le t}) - \delta_{v, y_t} \right) h_t
+$$
+
+This is nonzero for every row at every position: each wrong token is pushed down in proportion to its probability and the correct one is pulled up. On the input path, write $e\_s = E\_{x\_s}$ for the embedding vector fed in at position $s$. Row $v$ collects the gradient backpropagated to $e\_s$ only from the positions where token $v$ actually appears, and gets nothing otherwise:
+
+$$
+\sum_{s : x_s = v} \frac{\partial \mathcal{L}}{\partial e_s}
+$$
+
+The full gradient for row $v$ is the output-path term summed over positions plus this input-path term. PyTorch needs no special code for this. After the tying assignment both modules hold the same `Parameter`, each use deposits its contribution into that tensor's `.grad` during `backward()`, and gradients accumulate by addition.
 
 Why small models usually tie:
 
