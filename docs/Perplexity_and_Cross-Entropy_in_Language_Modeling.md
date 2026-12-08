@@ -7,6 +7,7 @@
 ## Table of Contents
 
 - [1. Scope and prerequisites](#1-scope-and-prerequisites)
+  - [1.1 Notation](#11-notation)
 - [2. Information theory in five equations](#2-information-theory-in-five-equations)
   - [2.1 Surprisal](#21-surprisal)
   - [2.2 Entropy](#22-entropy)
@@ -86,6 +87,100 @@ flowchart LR
     LM --> PPL["Perplexity<br/>exp of the LM loss"]
     KL --> GAP["Gap to the floor<br/>how far PPL is from the best possible"]
 ```
+
+### 1.1 Notation
+
+The symbols below are defined where they first appear; this list collects them in one place. Each letter has one meaning throughout the document. Logarithms are natural (nats) unless a section says otherwise. The **Code** column gives the matching variable in the code excerpts, mostly the reference implementation of §7.7; a dash means the quantity has no variable of its own.
+
+**Data and probability**
+
+| Symbol | Meaning | Where | Code |
+|---|---|---|---|
+| $p$ | The true data distribution; $p(\cdot \mid x\_{\lt t})$ is the true next-token distribution | §2, §5.5 | `p` (§2.5), `P` (§8) |
+| $q$, $q\_\theta$ | The model's distribution, with parameters $\theta$ | §2, §3 | `q` (§2.5), `F.softmax(logits, dim=-1)` |
+| $\theta$ | All trainable parameters of the model | §3 onward | `model.parameters()` |
+| $I(x)$ | Surprisal of outcome $x$: $-\log p(x)$ | §2.1 | — |
+| $H(p)$ | Entropy of $p$ | §2.2 | `H_p` |
+| $H(p, q)$ | Cross-entropy of model $q$ on data from $p$ | §2.3 | `H_pq` |
+| $D\_{\mathrm{KL}}(p \parallel q)$ | KL divergence from $p$ to $q$ | §2.4 | `KL` |
+| $H\_{\mathrm{rate}}$ | Entropy rate of the data source: the irreducible loss per token | §5.5, §8 | `H_rate` |
+| $V$ | Vocabulary size | §2.2 onward | `vocab_size`, `V` |
+| $x\_t$ | Token id at position $t$; $x\_{\lt t}$ and $x\_{\le t}$ are the prefixes before and up to $t$ | §3 | `x[:, t]`, `idx` |
+| $y\_t$ | Target at position $t$, the next token: $y\_t = x\_{t+1}$ | §3.2, §4 | `y[:, t]`, `targets` |
+| $v$, $u$ | Token ids used as indices over the vocabulary | §3.3, §4 | — |
+| $\mathrm{onehot}(v)$ | Vector of length $V$ with a 1 at position $v$ | §3.3, §4.1 | `F.one_hot(target, V)` (§4.5) |
+| $\delta\_{v, y\_t}$ | Kronecker delta: 1 if $v = y\_t$, else 0 | §3.3, §4.4 | — |
+
+**Model and tensor shapes**
+
+| Symbol | Meaning | Where | Code |
+|---|---|---|---|
+| — | Batch size: sequences per micro-batch | §4.3, §7 | `batch_size`; `B` in shapes such as `(B, T, V)` |
+| $T$ | Sequence length; in training, the context window length | §3.1, §4.3 | `context_len`; `T` in shapes |
+| $b$, $t$, $s$ | Indices: batch row, position, and input position | §3.3, §4.3 | — |
+| $d$ | Model width: the size of the embedding space and of each hidden state | §3.3 | `d_model`; `C` inside `CausalSelfAttention.forward` |
+| — | Number of decoder blocks | §7.3, §7.7 | `n_layers` |
+| — | Number of attention heads; each head has width $d$ / `n_heads` | §7.7 | `n_heads`; head width `C // self.n_heads` |
+| $W\_E$ | Token-embedding matrix, $V \times d$; $(W\_E)\_v$ is row $v$ | §3.3 | `tok_emb.weight` |
+| $\mathbf{e}$, $\mathbf{e}\_s$ | An embedding vector; the one fed in at position $s$: $\mathbf{e}\_s = (W\_E)\_{x\_s}$ | §3.3 | `tok_emb(idx)` |
+| $h\_t$ | Final hidden state at position $t$, a vector of $d$ numbers | §3.3 | `self.ln_f(x)[:, t]` |
+| $\mathbf{h}$ | All final hidden states $(h\_1, \dots, h\_T)$; $\mathbf{h}(W\_E)$ as a function of $W\_E$ | §3.3 | `self.ln_f(x)` |
+| $W\_U$ | Unembedding (LM head), $V \times d$; $(W\_U)\_v$ is row $v$ | §3.3 | `lm_head.weight` |
+| $z\_t$ | Logits at position $t$, one score per token; $z\_{t,v}$ is the score of token $v$ | §3.3, §4 | `logits[:, t]` |
+| $\mathcal{J}(W, \mathbf{h})$ | Cross-entropy of the logits $W h\_t$, as a function of two separate arguments | §3.3 | — |
+
+**Loss and perplexity**
+
+| Symbol | Meaning | Where | Code |
+|---|---|---|---|
+| $\ell\_t$, $\ell\_{b,t}$ | Loss at one position: $-\log q\_\theta(y\_t \mid x\_{\le t})$ | §3.3, §4 | `nll` (§4.5) |
+| $\mathcal{L}$, $\mathcal{L}(\theta)$ | Mean per-token loss in nats | §4.2 onward | `loss`, `val_loss` |
+| $\mathcal{L}\_{\mathrm{batch}}$ | Masked mean loss over one batch | §4.3 | `lm_loss(logits, targets)` |
+| $\mathcal{L}\_{\mathrm{bits}}$ | Mean loss in bits: $\mathcal{L} / \ln 2$ | §5.2 | `loss * to_bits` (§2.5) |
+| $m\_{b,t}$ | Loss mask: 1 for positions that count, 0 for padding | §4.3 | `mask`; `ignore_index=-100` |
+| $N\_{\mathrm{tokens}}$ | Number of predicted tokens in the text being scored | §4.2, §5 | `total_tokens`, `n_scored` |
+| $n$ | Number of equally likely candidate tokens | §5.3 | — |
+| $\mathrm{PPL}$ | Perplexity: $\exp(\mathcal{L})$ | §5 | `val_ppl`, `ppl` |
+| $\mathrm{PPL}\_{\min}$ | Lowest achievable perplexity: $\exp(H\_{\mathrm{rate}})$ | §5.5 | `math.exp(H_rate)` (§8) |
+| $\mathrm{PPL}\_{\mathrm{word}}$ | Word-level perplexity | §5.7 | — |
+| $\mathrm{BPB}$ | Bits per byte, a tokenizer-independent loss | §5.7 | — |
+| $N\_{\mathrm{bytes}}$, $N\_{\mathrm{words}}$ | Counts of UTF-8 bytes and of words in the same text | §5.7 | — |
+
+**Training and optimization**
+
+| Symbol | Meaning | Where | Code |
+|---|---|---|---|
+| $k$ | Optimizer step index | §7.5 | `step` |
+| $K$, $K\_w$ | Total steps and warmup steps | §7.5 | `total_steps`, `warmup_steps` |
+| $g$, $g\_k$ | Gradient of the loss with respect to $\theta$, at step $k$ | §7.4, §7.5 | `p.grad` for each parameter `p`; its norm is `grad_norm` |
+| $\eta$, $\eta\_k$ | Learning rate, at step $k$; $\eta\_{\max}$ and $\eta\_{\min}$ are the peak and final values | §7.4, §7.5 | `lr`, `max_lr`, `min_lr` |
+| $m\_k$, $v\_k$ | Adam's moving averages of the gradient and of its square; $\hat{m}\_k$, $\hat{v}\_k$ after bias correction | §7.5 | AdamW state `exp_avg`, `exp_avg_sq` |
+| $\beta\_1$, $\beta\_2$ | Adam's decay rates for $m\_k$ and $v\_k$ | §7.5 | `betas=(0.9, 0.95)` |
+| $\epsilon$ | Adam's small constant for numerical stability | §7.5 | AdamW's `eps`, left at its default |
+| $\lambda$ | Weight decay | §7.5 | `weight_decay` |
+| $c$ | Gradient-clipping threshold on the global norm | §7.5 | `grad_clip` |
+| $n\_{\mathrm{acc}}$ | Micro-batches accumulated per optimizer step | §7.6 | `grad_accum_steps` |
+
+**Scaling laws**
+
+| Symbol | Meaning | Where | Code |
+|---|---|---|---|
+| $N$ | Model size in parameters; non-embedding only in the Kaplan fit | §9.4, §10 | `N` |
+| $D$ | Training tokens seen | §9.4, §10 | `D` |
+| $C$ | Training compute in FLOPs: $C \approx 6 N D$ | §9.4, §10.2 | `C` (in `compute_optimal`) |
+| $L(N, D)$ | Predicted final validation loss for size $N$ and $D$ tokens | §10 | `chinchilla_loss(N, D, ...)`; observed values `L` |
+| $N\_c$, $D\_c$, $\alpha\_N$, $\alpha\_D$ | Constants of the Kaplan fit | §10.1 | — |
+| $E$, $A$, $B$, $\alpha$, $\beta$ | Constants of the Chinchilla fit: irreducible loss, size and data coefficients, and their exponents | §10.2, §10.6 | `E`, `A`, `B`, `alpha`, `beta` |
+| $N\_{\mathrm{opt}}$, $D\_{\mathrm{opt}}$ | Compute-optimal size and token count for a budget $C$ | §10.2 | `N_opt`; `n_opt`, `d_opt` |
+| $G$ | Constant in the compute-optimal split | §10.2 | `G` |
+
+**Look-alikes.** A few symbols are easy to confuse, although their meanings do not overlap:
+
+- $\mathcal{L}$ is a measured loss and $L(N, D)$ is a predicted one; both are mean per-token losses in nats.
+- $N$ counts parameters, while $N\_{\mathrm{tokens}}$, $N\_{\mathrm{bytes}}$, and $N\_{\mathrm{words}}$ count pieces of text.
+- Subscripted letters are separate symbols: Adam's $v\_k$ is not a token id $v$, Adam's $\beta\_1$ and $\beta\_2$ are not the Chinchilla exponent $\beta$, and the Kaplan exponents $\alpha\_N$ and $\alpha\_D$ are not the Chinchilla $\alpha$.
+- The bold $\mathbf{e}$ is an embedding vector; a plain $e$ is Euler's number.
+- In the code, shapes follow the PyTorch convention `(B, T, C)`, where `B` is the batch size and `C` is the width. These letters are code only: the math writes the width as $d$ and has no symbol for the batch size, so they do not collide with the Chinchilla $B$ or the compute $C$ of §10.
 
 ---
 
@@ -236,22 +331,22 @@ flowchart LR
     SM --> NLL["Minus log probability<br/>of the true next token"]
 ```
 
-**The unembedding versus the token-embedding matrix.** The model touches the vocabulary twice: once at the input, to turn token ids into vectors, and once at the output, to turn the final hidden state into a score for every token. Each end has a $V \times d$ matrix. Write $E$ for the token-embedding matrix at the input and $W\_U$ for the unembedding at the output.
+**The unembedding versus the token-embedding matrix.** The model touches the vocabulary twice: once at the input, to turn token ids into vectors, and once at the output, to turn the final hidden state into a score for every token. Each end has a $V \times d$ matrix. Write $W\_E$ for the token-embedding matrix at the input and $W\_U$ for the unembedding at the output. Some texts call the embedding matrix $E$; this document reserves $E$ for the irreducible loss of §10.
 
-| | Token embedding $E$ | Unembedding $W\_U$ (the LM head) |
+| | Token embedding $W\_E$ | Unembedding $W\_U$ (the LM head) |
 |---|---|---|
 | Where it sits | Input, before the first block | Output, after the final norm |
 | Operation | Row lookup: token id to a vector | Matrix-vector product: hidden state to scores |
 | Shape | $V \times d$ | $V \times d$ |
 | Question it answers | What does token $v$ mean, as a vector? | How well does each token fit as the next one? |
 
-Here $v$ is a **token id**: an integer index into the vocabulary, from 1 to $V$ in the math (0 to $V-1$ in code). $\mathrm{onehot}(v)$ is a length-$V$ vector with a 1 at position $v$ and zeros everywhere else. The input lookup multiplies it by $E^{\top}$, which simply selects row $v$, written $E\_v$:
+Here $v$ is a **token id**: an integer index into the vocabulary, from 1 to $V$ in the math (0 to $V-1$ in code). $\mathrm{onehot}(v)$ is a vector of length $V$ with a 1 at position $v$ and zeros everywhere else. The input lookup multiplies it by $W\_E^{\top}$, which simply selects row $v$, written $(W\_E)\_v$:
 
 $$
-x = E^{\top} \mathrm{onehot}(v) = E_v
+\mathbf{e} = W_E^{\top} \mathrm{onehot}(v) = (W_E)_v
 $$
 
-In code no multiplication happens; `nn.Embedding` just indexes `E[v]`. At the input, $v$ is one specific token, the one actually at that position ($x\_t$ in §3.2's notation). For example, " cat" has id 3797 in the GPT-2 tokenizer, so reading it fetches row 3797 of $E$.
+In code no multiplication happens; `nn.Embedding` just indexes `tok_emb.weight[v]`. At the input, $v$ is one specific token, the one actually at that position ($x\_t$ in §3.2's notation). For example, " cat" has id 3797 in the GPT-2 tokenizer, so reading it fetches row 3797 of $W\_E$.
 
 At the output, the logit for token $v$ is the dot product of the hidden state with row $v$ of $W\_U$:
 
@@ -263,10 +358,10 @@ Here $v$ plays a different role: it is a **candidate** next token and runs over 
 
 Each row of $W\_U$ is therefore an output vector for one token, and a token scores high when the final hidden state points in the same direction as that row.
 
-**Untied** means $E$ and $W\_U$ are two independent parameter matrices. **Tied** means they are the same tensor, so each token has one vector that is used both to read it in and to score it as the next token:
+**Untied** means $W\_E$ and $W\_U$ are two independent parameter matrices. **Tied** means they are the same tensor, so each token has one vector that is used both to read it in and to score it as the next token:
 
 $$
-W_U = E \quad \Rightarrow \quad z_{t,v} = E_v^{\top} h_t
+W_U = W_E \quad \Rightarrow \quad z_{t,v} = (W_E)_v^{\top} h_t
 $$
 
 With tying, the logit is the similarity between the hidden state and the token's own input embedding. In PyTorch it is one assignment, because `nn.Embedding(V, d).weight` and `nn.Linear(d, V).weight` both have shape `(V, d)`; the `TinyGPT` class in §7.7 does exactly this:
@@ -277,26 +372,26 @@ self.lm_head.weight = self.tok_emb.weight  # one tensor, used at both ends
 
 ```mermaid
 flowchart LR
-    ID["Token id v"] --> LOOK["Lookup: row v of E"]
+    ID["Token id v"] --> LOOK["Lookup: row v of W_E"]
     LOOK --> BLK["Transformer blocks"]
     BLK --> H["Final hidden state h_t"]
-    H --> DOT["Dot product with every row of E<br/>gives V logits"]
-    LOOK -.-|"same tensor E when tied"| DOT
+    H --> DOT["Dot product with every row of W_E<br/>gives V logits"]
+    LOOK -.-|"same tensor W_E when tied"| DOT
 ```
 
-**How a tied matrix gets its gradient.** With tying, the loss depends on $E$ along two paths. On the input path, $E$ supplies the embeddings that flow through the blocks and become the hidden states $H(E) = (h\_1, \dots, h\_T)$. On the output path, $E$ multiplies those hidden states directly to produce the logits. Write $G(W, H)$ for the cross-entropy of the logits $W h\_t$, viewed as a function of two separate arguments. The training loss is that function with $E$ plugged into both slots:
+**How a tied matrix gets its gradient.** With tying, the loss depends on $W\_E$ along two paths. On the input path, $W\_E$ supplies the embeddings that flow through the blocks and become the hidden states $\mathbf{h}(W\_E) = (h\_1, \dots, h\_T)$. On the output path, $W\_E$ multiplies those hidden states directly to produce the logits. Write $\mathcal{J}(W, \mathbf{h})$ for the cross-entropy of the logits $W h\_t$, viewed as a function of two separate arguments. The training loss is that function with $W\_E$ plugged into both slots:
 
 $$
-\mathcal{L}(E) = G(E, H(E))
+\mathcal{L}(W_E) = \mathcal{J}(W_E, \mathbf{h}(W_E))
 $$
 
-Because $E$ appears twice, the total derivative is the ordinary multivariable chain rule, with one term per path:
+Because $W\_E$ appears twice, the total derivative is the ordinary multivariable chain rule, with one term per path:
 
 $$
-\frac{d\mathcal{L}}{dE} = \underbrace{\frac{\partial G}{\partial W}}_{\text{output path}} + \underbrace{\frac{\partial G}{\partial H} \frac{\partial H}{\partial E}}_{\text{input path}}
+\frac{d\mathcal{L}}{dW_E} = \underbrace{\frac{\partial \mathcal{J}}{\partial W}}_{\text{output path}} + \underbrace{\frac{\partial \mathcal{J}}{\partial \mathbf{h}} \frac{\partial \mathbf{h}}{\partial W_E}}_{\text{input path}}
 $$
 
-Both partial derivatives of $G$ are evaluated at $W = E$ and $H = H(E)$. This is the same rule as for any function in which a variable appears twice: if $f(x) = g(x, x)$, then $f'(x)$ is the partial derivative of $g$ in its first slot plus the partial derivative in its second slot. For example, $f(x) = x \sin x$ gives $\sin x + x \cos x$; the product rule is a special case.
+Both partial derivatives of $\mathcal{J}$ are evaluated at $W = W\_E$ and $\mathbf{h} = \mathbf{h}(W\_E)$. This is the same rule as for any function in which a variable appears twice: if $f(x) = \varphi(x, x)$, then $f'(x)$ is the partial derivative of $\varphi$ in its first slot plus the partial derivative in its second slot. For example, $f(x) = x \sin x$ gives $\sin x + x \cos x$; the product rule is a special case.
 
 Row by row, the two terms look quite different. On the output path, position $t$ contributes to row $v$ using the logit gradient from §4.4:
 
@@ -304,10 +399,10 @@ $$
 \frac{\partial \ell_t}{\partial (W_U)_v} = \left( q_\theta(v \mid x_{\le t}) - \delta_{v, y_t} \right) h_t
 $$
 
-This is nonzero for every row at every position: each wrong token is pushed down in proportion to its probability and the correct one is pulled up. On the input path, write $e\_s = E\_{x\_s}$ for the embedding vector fed in at position $s$. Row $v$ collects the gradient backpropagated to $e\_s$ only from the positions where token $v$ actually appears, and gets nothing otherwise:
+This is nonzero for every row at every position: each wrong token is pushed down in proportion to its probability and the correct one is pulled up. On the input path, write $\mathbf{e}\_s = (W\_E)\_{x\_s}$ for the embedding vector fed in at position $s$. Row $v$ collects the gradient backpropagated to $\mathbf{e}\_s$ only from the positions where token $v$ actually appears, and gets nothing otherwise:
 
 $$
-\sum_{s : x_s = v} \frac{\partial \mathcal{L}}{\partial e_s}
+\sum_{s : x_s = v} \frac{\partial \mathcal{L}}{\partial \mathbf{e}_s}
 $$
 
 The full gradient for row $v$ is the output-path term summed over positions plus this input-path term. PyTorch needs no special code for this. After the tying assignment both modules hold the same `Parameter`, each use deposits its contribution into that tensor's `.grad` during `backward()`, and gradients accumulate by addition.
@@ -318,7 +413,7 @@ Why small models usually tie:
 - **Better vectors for rare tokens.** At the input, a token's row is updated only when the token appears. At the output, every row receives a gradient on every step, because each wrong candidate is pushed down in proportion to its probability (§4.4). Tying lets rare tokens benefit from that constant output-side signal.
 - **Mild regularization.** Forcing one vector to serve both roles constrains the model, which tends to help at small scale.
 
-Why large models often untie: the two roles are related but not identical. The input vector has to say what a token means; the output vector has to say when the token is likely to come next. With billions of parameters, the saving no longer matters and the extra flexibility does, so many large models keep the matrices separate (Llama 2 7B, for example), while GPT-2 and the small Llama 3.2 models (1B and 3B) keep them tied. The name $W\_U$ comes from the interpretability literature, where the input embedding is often written $W\_E$.
+Why large models often untie: the two roles are related but not identical. The input vector has to say what a token means; the output vector has to say when the token is likely to come next. With billions of parameters, the saving no longer matters and the extra flexibility does, so many large models keep the matrices separate (Llama 2 7B, for example), while GPT-2 and the small Llama 3.2 models (1B and 3B) keep them tied. Both names, $W\_E$ and $W\_U$, come from the interpretability literature.
 
 ---
 
@@ -342,10 +437,10 @@ This form is how the loss is actually computed. Implementations subtract the max
 
 ### 4.2 Maximum likelihood is cross-entropy minimization
 
-The training loss is the mean per-token loss over the $N$ predicted tokens in the training data:
+The training loss is the mean per-token loss over the $N\_{\mathrm{tokens}}$ predicted tokens in the training data:
 
 $$
-\mathcal{L}(\theta) = -\frac{1}{N} \sum_{t=1}^{N} \log q_\theta(x_t \mid x_{\lt t})
+\mathcal{L}(\theta) = -\frac{1}{N_{\mathrm{tokens}}} \sum_{t=1}^{N_{\mathrm{tokens}}} \log q_\theta(x_t \mid x_{\lt t})
 $$
 
 This single expression has three equivalent readings:
@@ -382,7 +477,7 @@ When the model is already confident and right ($q\_y \to 1$) the gradient vanish
 
 ### 4.5 Cross-entropy in PyTorch
 
-`F.cross_entropy` expects logits of shape `(N, V)` and integer targets of shape `(N,)`, so the `(B, T, V)` output of a language model is flattened first. The excerpt below checks the built-in against the definition from §4.1 and §4.3, including a padded row:
+`F.cross_entropy` expects logits of shape `(B*T, V)` and integer targets of shape `(B*T,)`, so the `(B, T, V)` output of a language model is flattened first. The excerpt below checks the built-in against the definition from §4.1 and §4.3, including a padded row:
 
 ```python
 import torch
@@ -447,10 +542,10 @@ Two arguments of `F.cross_entropy` change what the number means:
 
 ### 5.1 Definition
 
-The **perplexity** of a model on a token sequence of length $N$ is the exponential of the mean per-token negative log-likelihood, that is, the exponential of the cross-entropy loss in nats:
+The **perplexity** of a model on a token sequence of length $N\_{\mathrm{tokens}}$ is the exponential of the mean per-token negative log-likelihood, that is, the exponential of the cross-entropy loss in nats:
 
 $$
-\mathrm{PPL} = \exp\left(-\frac{1}{N} \sum_{t=1}^{N} \log q_\theta(x_t \mid x_{\lt t})\right) = \exp(\mathcal{L})
+\mathrm{PPL} = \exp\left(-\frac{1}{N_{\mathrm{tokens}}} \sum_{t=1}^{N_{\mathrm{tokens}}} \log q_\theta(x_t \mid x_{\lt t})\right) = \exp(\mathcal{L})
 $$
 
 That is the whole definition. Everything that makes perplexity tricky is about *which* tokens go into the average and *how* the average is formed, not about the formula.
@@ -462,7 +557,7 @@ Because the exponential is monotonic, minimizing the loss and minimizing perplex
 Rewriting the exponential of a mean of logarithms gives the **geometric mean of the inverse probabilities** of the observed tokens:
 
 $$
-\mathrm{PPL} = \left(\prod_{t=1}^{N} \frac{1}{q_\theta(x_t \mid x_{\lt t})}\right)^{1/N}
+\mathrm{PPL} = \left(\prod_{t=1}^{N_{\mathrm{tokens}}} \frac{1}{q_\theta(x_t \mid x_{\lt t})}\right)^{1/N_{\mathrm{tokens}}}
 $$
 
 In bits, with $\mathcal{L}\_{\mathrm{bits}} = \mathcal{L} / \ln 2$:
@@ -471,14 +566,14 @@ $$
 \mathrm{PPL} = 2^{\mathcal{L}_{\mathrm{bits}}}
 $$
 
-All three forms (exponential of the nat loss, geometric mean of inverse probabilities, two to the power of the bit loss) are the same number. The geometric-mean form explains why perplexity is so sensitive to rare disasters: a single token assigned probability $10^{-6}$ multiplies the product by a million before the $N$-th root is taken.
+All three forms (exponential of the nat loss, geometric mean of inverse probabilities, two to the power of the bit loss) are the same number. The geometric-mean form explains why perplexity is so sensitive to rare disasters: a single token assigned probability $10^{-6}$ multiplies the product by a million before the $N\_{\mathrm{tokens}}$-th root is taken.
 
 ### 5.3 The branching-factor interpretation
 
-If a model spreads its probability uniformly over $k$ candidates and the true token is always among them, then every observed token has probability $1/k$:
+If a model spreads its probability uniformly over $n$ candidates and the true token is always among them, then every observed token has probability $1/n$:
 
 $$
-q_\theta(x_t \mid x_{\lt t}) = \frac{1}{k} \quad \Rightarrow \quad \mathcal{L} = \ln k \quad \Rightarrow \quad \mathrm{PPL} = k
+q_\theta(x_t \mid x_{\lt t}) = \frac{1}{n} \quad \Rightarrow \quad \mathcal{L} = \ln n \quad \Rightarrow \quad \mathrm{PPL} = n
 $$
 
 So perplexity is the **effective number of equally likely choices** the model is hesitating between at each step, its *effective branching factor*. A validation perplexity of 20 means the model is, on average, as uncertain as if it had to pick uniformly among 20 tokens. This is the reason perplexity is reported instead of the loss: "20 choices" is easier to reason about than "3.0 nats".
@@ -825,10 +920,10 @@ Clipping caps the damage of a rare batch with a huge gradient (for example one c
 
 ### 7.6 Gradient accumulation and mixed precision
 
-**Gradient accumulation.** The gradient you want is the one for the large batch, but the large batch does not fit in memory. Because gradients add, you run $A$ micro-batches, divide each micro-batch loss by $A$, and call `backward()` on each before a single optimizer step:
+**Gradient accumulation.** The gradient you want is the one for the large batch, but the large batch does not fit in memory. Because gradients add, you run $n\_{\mathrm{acc}}$ micro-batches, divide each micro-batch loss by $n\_{\mathrm{acc}}$, and call `backward()` on each before a single optimizer step:
 
 $$
-g = \nabla_\theta \frac{1}{A} \sum_{a=1}^{A} \mathcal{L}_a
+g = \nabla_\theta \frac{1}{n_{\mathrm{acc}}} \sum_{a=1}^{n_{\mathrm{acc}}} \mathcal{L}_a
 $$
 
 This equals the large-batch gradient exactly when every micro-batch has the same number of scored tokens, which is true for packed pretraining. With padding and variable token counts, weight each micro-batch by its token count instead, or the effective loss is no longer the token-weighted mean.
