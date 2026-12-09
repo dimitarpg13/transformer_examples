@@ -78,6 +78,13 @@
   - [A.8 Interaction with `optimizer.step()`](#a8-interaction-with-optimizerstep)
   - [A.9 What this line contributes to memory, compute, and the graph](#a9-what-this-line-contributes-to-memory-compute-and-the-graph)
   - [A.10 Cross-reference summary](#a10-cross-reference-summary)
+- [Appendix B — Tangent and cotangent vectors](#appendix-b--tangent-and-cotangent-vectors)
+  - [B.1 Tangent vectors are velocities of curves through the input](#b1-tangent-vectors-are-velocities-of-curves-through-the-input)
+  - [B.2 Cotangent vectors are linear measurements of tangent vectors](#b2-cotangent-vectors-are-linear-measurements-of-tangent-vectors)
+  - [B.3 Why reverse mode uses the transpose: pushforward and pullback](#b3-why-reverse-mode-uses-the-transpose-pushforward-and-pullback)
+  - [B.4 The pairing invariant and the dot-product test](#b4-the-pairing-invariant-and-the-dot-product-test)
+  - [B.5 Why the distinction matters: change of coordinates](#b5-why-the-distinction-matters-change-of-coordinates)
+  - [B.6 Summary](#b6-summary)
 - [20. References](#20-references)
 
 ---
@@ -146,6 +153,8 @@ $$
 $$
 
 Each step is a **vector-Jacobian product (VJP)**. Requires a forward pass to compute and cache the intermediate $y\_k$ values (needed by the transposed Jacobians), followed by a reverse traversal. Cost is $O(\text{one forward pass})$ per output coordinate.
+
+[Appendix B](#appendix-b--tangent-and-cotangent-vectors) explains why $\dot{x}$ is called a tangent vector and $\bar{y}$ a cotangent vector, and why the reverse sweep uses transposed Jacobians.
 
 ```mermaid
 flowchart LR
@@ -1546,6 +1555,163 @@ Everything else in the earlier sections — activation checkpointing, mixed prec
 | Activation memory saved on every `nn.Linear` call | [§11.1](#111-what-actually-gets-saved-for-backward) |
 
 The same pattern — Parameter tensors registered with a `nn.Module`, autograd-attached `grad_fn` on the output, `MmBackward0`-style VJP, `AccumulateGrad` writing into `.grad`, optimizer update wrapped in `no_grad` — recurs throughout modern PyTorch. The `self.W_Q(H)` walkthrough above is the smallest complete example that touches every one of them.
+
+---
+
+## Appendix B — Tangent and cotangent vectors
+
+[§2.2](#22-forward-mode-vs-reverse-mode-ad) calls the forward-mode seed $\dot{x}$ a tangent vector and the reverse-mode seed $\bar{y}$ a cotangent vector. The names come from differential geometry, and they are more than labels: they say what kind of object each vector is, which space it lives in, and which way it moves through the chain of Jacobians. This appendix makes that precise using only multivariable calculus and linear algebra.
+
+Throughout, $f: \mathbb{R}^n \to \mathbb{R}^m$ is differentiable, $y = f(x)$, and $J = J\_f(x)$ is the $m \times n$ Jacobian at $x$. The dot notation for tangents and the bar notation for cotangents (adjoints) follow Griewank & Walther (reference 3).
+
+### B.1 Tangent vectors are velocities of curves through the input
+
+Take any smooth curve $\gamma(t)$ in input space that passes through $x$ at $t = 0$, and call its velocity there $\dot{x}$:
+
+$$
+\gamma(0) = x, \quad \dot{x} = \frac{d\gamma}{dt}(0)
+$$
+
+The set of all such velocities at $x$ is the tangent space $T\_x \mathbb{R}^n$. For flat $\mathbb{R}^n$ it is another copy of $\mathbb{R}^n$, but it holds directions and rates of change at the point $x$, not positions. The dot is Newton's notation for a time derivative, which is where the forward-mode notation comes from.
+
+Now push the curve through $f$. The image $f(\gamma(t))$ is a curve in output space that passes through $y$, and by the chain rule its velocity is
+
+$$
+\dot{y} = \left. \frac{d}{dt} f(\gamma(t)) \right|_{t=0} = J \dot{x}
+$$
+
+So $J$ maps tangent vectors at $x$ to tangent vectors at $y$. This linear map is the differential, or pushforward, of $f$ at $x$:
+
+$$
+df_x : T_x \mathbb{R}^n \to T_y \mathbb{R}^m, \quad \dot{x} \mapsto J \dot{x}
+$$
+
+Forward mode applies the pushforward one stage at a time: $\dot{y}\_k = J\_{f\_k} \dot{y}\_{k-1}$ is the velocity of the curve after stage $k$. Equivalently, $J \dot{x}$ is the first-order term of a perturbation along $\dot{x}$:
+
+$$
+f(x + \epsilon \dot{x}) = f(x) + \epsilon J \dot{x} + O(\epsilon^2)
+$$
+
+This is also how forward mode is implemented. Carry the pair $(x, \dot{x})$ as a dual number $x + \epsilon \dot{x}$ with the rule $\epsilon^2 = 0$, evaluate the program on it, and the coefficient of $\epsilon$ in the output is $J \dot{x}$. PyTorch uses the same vocabulary: `torch.autograd.forward_ad.make_dual(x, x_dot)` builds such a dual tensor, and `torch.func.jvp(f, primals, tangents)` takes the tangents as an argument.
+
+### B.2 Cotangent vectors are linear measurements of tangent vectors
+
+A cotangent vector, or covector, at $y$ is a linear function that takes a tangent vector at $y$ and returns a number. The set of them is the cotangent space $T^\ast\_y \mathbb{R}^m$, the dual space of $T\_y \mathbb{R}^m$.
+
+The most important covector is the differential of a scalar function. For a loss $\mathcal{L}: \mathbb{R}^m \to \mathbb{R}$, the differential at $y$ takes a direction $v$ and returns how fast the loss changes along it:
+
+$$
+d\mathcal{L}_y(v) = \sum_{i=1}^{m} \frac{\partial \mathcal{L}}{\partial y_i} v_i = \bar{y}^\top v
+$$
+
+The partial derivatives $\bar{y}\_i = \partial \mathcal{L} / \partial y\_i$ are the components of this covector. That is the sense in which $\bar{y}$ is a cotangent: it is not a direction in output space but a measuring device for directions. It answers the question "if $y$ moves with velocity $v$, how fast does the loss change?"
+
+In $\mathbb{R}^m$ with the standard dot product, every covector can be written as $v \mapsto w^\top v$ for a unique column vector $w$, so it is natural to store $\bar{y}$ as an ordinary array with the same shape as $y$. PyTorch does exactly that: `y.grad` and the `grad_outputs` argument of `torch.autograd.grad` have the shape of `y`. This identification is why the distinction between tangents and cotangents is easy to miss in deep learning code. [B.5](#b5-why-the-distinction-matters-change-of-coordinates) shows where it stops being harmless.
+
+### B.3 Why reverse mode uses the transpose: pushforward and pullback
+
+Tangent vectors move forward through $f$: a velocity at $x$ becomes a velocity at $y$. Covectors move the other way. Given a covector $w$ at $y$, we get a covector at $x$ by first pushing a tangent vector forward and then measuring it there:
+
+$$
+(f^\ast w)(v) = w(J v) \quad \text{for every } v \in T_x \mathbb{R}^n
+$$
+
+This is the pullback of $w$ by $f$. Writing $w$ as the column vector $\bar{y}$ and regrouping,
+
+$$
+\bar{y}^\top (J v) = (J^\top \bar{y})^\top v
+$$
+
+so the pulled-back covector has components $\bar{x} = J^\top \bar{y}$. The transpose in the VJP is therefore not a computational trick; it is what "push forward, then measure" looks like in components. When $\bar{y} = \partial \mathcal{L} / \partial y$, the result is the gradient of $\mathcal{L} \circ f$ with respect to $x$, which is the chain rule for gradients.
+
+For the composite $f = f\_n \circ \cdots \circ f\_1$, write $J\_k = J\_{f\_k}(y\_{k-1})$ with $y\_0 = x$. Pushforwards compose in the same order as the functions, and pullbacks compose in the opposite order:
+
+$$
+\dot{y}_n = J_n J_{n-1} \cdots J_1 \dot{x}
+$$
+
+$$
+\bar{x} = J_1^\top J_2^\top \cdots J_n^\top \bar{y}_n
+$$
+
+This is why forward mode runs left to right and reverse mode right to left in [§2.2](#22-forward-mode-vs-reverse-mode-ad). The reverse sweep needs every $J\_k$, and each $J\_k$ depends on $y\_{k-1}$, so the forward pass has to finish first and its activations have to be saved ([§4.2](#42-saved-for-backward-context), [§11.1](#111-what-actually-gets-saved-for-backward)). When $f\_n$ produces the scalar loss, the seed is $\bar{y}\_n = 1$, and one reverse sweep returns the full gradient $\nabla\_x \mathcal{L}$; this is the argument of [§2.3](#23-why-reverse-mode-dominates-deep-learning).
+
+### B.4 The pairing invariant and the dot-product test
+
+A covector applied to a tangent vector gives a number, written $\langle \bar{y}, \dot{y} \rangle = \bar{y}^\top \dot{y}$. If both modes run through the same chain, this number is the same at every stage:
+
+$$
+\langle \bar{y}_{k-1}, \dot{y}_{k-1} \rangle = (J_k^\top \bar{y}_k)^\top \dot{y}_{k-1} = \bar{y}_k^\top J_k \dot{y}_{k-1} = \langle \bar{y}_k, \dot{y}_k \rangle
+$$
+
+so it also holds end to end:
+
+$$
+\langle \bar{x}, \dot{x} \rangle = \langle \bar{y}_n, \dot{y}_n \rangle
+$$
+
+With $\bar{y}\_n = \partial \mathcal{L} / \partial y\_n$, both sides equal the directional derivative of the loss along $\dot{x}$. Geometrically, it makes no difference whether the velocity is pushed all the way forward and measured at the output, or the measurement is pulled all the way back and applied at the input.
+
+This gives a cheap correctness check for any hand-written JVP and VJP pair, for example a custom `autograd.Function` that defines both `backward` and `jvp` ([§13](#13-custom-autograd-functions)). Pick a random tangent and a random cotangent and compare the two inner products. The check is usually called the dot-product test or adjoint test:
+
+```python
+import torch
+from torch.func import jvp, vjp
+
+W = torch.randn(3, 4)
+f = lambda x: torch.tanh(x @ W)
+
+x = torch.randn(3)
+x_dot = torch.randn(3)   # tangent at x: same shape as x
+y_bar = torch.randn(4)   # cotangent at y = f(x): same shape as y
+
+_, y_dot = jvp(f, (x,), (x_dot,))   # pushforward
+_, vjp_fn = vjp(f, x)
+(x_bar,) = vjp_fn(y_bar)            # pullback
+
+torch.testing.assert_close(torch.dot(y_bar, y_dot), torch.dot(x_bar, x_dot))
+```
+
+### B.5 Why the distinction matters: change of coordinates
+
+In fixed Euclidean coordinates both kinds of vector are stored as arrays, and the distinction can look pedantic. It shows up as soon as the coordinates change. Suppose the input is reparametrized as $x = A u$ with $A$ invertible. A curve $u(t)$ maps to the curve $A u(t)$, so velocities transform as
+
+$$
+\dot{x} = A \dot{u}, \quad \dot{u} = A^{-1} \dot{x}
+$$
+
+The gradient follows the pullback rule from [B.3](#b3-why-reverse-mode-uses-the-transpose-pushforward-and-pullback) with $J = A$:
+
+$$
+\bar{u} = A^\top \bar{x}
+$$
+
+Unless $A$ is orthogonal, $A^{-1}$ and $A^\top$ differ, so the two kinds of vector transform differently. This is why physicists call tangent vectors contravariant and covectors covariant. The pairing from [B.4](#b4-the-pairing-invariant-and-the-dot-product-test) is unaffected, because $\bar{u}^\top \dot{u} = \bar{x}^\top A A^{-1} \dot{x} = \bar{x}^\top \dot{x}$.
+
+The practical consequence is in optimization. A gradient-descent step $\theta \leftarrow \theta - \eta \bar{\theta}$ adds a cotangent to a point as if it were a direction, and that identification relies on the standard dot product of the current coordinates. Take one step of size $\eta$ in $u$ coordinates and map it back to $x$:
+
+$$
+\Delta x = A \Delta u = -\eta A A^\top \bar{x}
+$$
+
+This equals $-\eta \bar{x}$ only when $A A^\top = I$. Plain gradient descent in $u$ coordinates is preconditioned gradient descent in $x$ coordinates. In general, turning a covector into a step direction requires a metric, a symmetric positive-definite matrix $G$:
+
+$$
+\Delta x = -\eta G^{-1} \bar{x}
+$$
+
+SGD uses $G = I$, natural gradient uses the Fisher information matrix, and Adam's per-coordinate scaling acts roughly like a diagonal $G$. The choice of $G$ is a modelling decision; the gradient itself, as a covector, does not depend on it.
+
+### B.6 Summary
+
+| | Tangent vector $\dot{x}$ | Cotangent vector $\bar{y}$ |
+|---|---|---|
+| What it is | Velocity of a curve through the point | Linear function from velocities to numbers |
+| Where it lives | $T\_x \mathbb{R}^n$, at the input | $T^\ast\_y \mathbb{R}^m$, the dual of the tangent space at the output |
+| How it moves through $f$ | Pushed forward: $\dot{y} = J \dot{x}$ | Pulled back: $\bar{x} = J^\top \bar{y}$ |
+| AD mode | Forward mode (JVP), left to right | Reverse mode (VJP), right to left |
+| PyTorch | `torch.func.jvp` tangents, `forward_ad.make_dual` | `torch.func.vjp`, `grad_outputs`, `.grad` |
+| Under the reparametrization $x = A u$ | $\dot{u} = A^{-1} \dot{x}$ (contravariant) | $\bar{u} = A^\top \bar{x}$ (covariant) |
 
 ---
 
