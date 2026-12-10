@@ -146,6 +146,23 @@ $$
 
 Each step is a Jacobian-vector product (JVP). Runs in one forward sweep, interleaved with the primal computation. Cost is $O(\text{one forward pass})$ per input coordinate.
 
+In matrix form, let $y\_k \in \mathbb{R}^{d\_k}$ with $y\_0 = x$, and write $f\_{k,i}$ for output component $i$ of $f\_k$. The Jacobian of stage $k$ is the $d\_k \times d\_{k-1}$ matrix of partial derivatives, evaluated at $y\_{k-1}$. Row $i$ belongs to output $f\_{k,i}$ and column $j$ to input $y\_{k-1,j}$:
+
+$$
+J_{f_k}(y_{k-1}) = \begin{pmatrix}
+\frac{\partial f_{k,1}}{\partial y_{k-1,1}} & \frac{\partial f_{k,1}}{\partial y_{k-1,2}} & \cdots & \frac{\partial f_{k,1}}{\partial y_{k-1,d_{k-1}}} \\
+\frac{\partial f_{k,2}}{\partial y_{k-1,1}} & \frac{\partial f_{k,2}}{\partial y_{k-1,2}} & \cdots & \frac{\partial f_{k,2}}{\partial y_{k-1,d_{k-1}}} \\
+\vdots & \vdots & \ddots & \vdots \\
+\frac{\partial f_{k,d_k}}{\partial y_{k-1,1}} & \frac{\partial f_{k,d_k}}{\partial y_{k-1,2}} & \cdots & \frac{\partial f_{k,d_k}}{\partial y_{k-1,d_{k-1}}}
+\end{pmatrix}
+$$
+
+The JVP multiplies this matrix by the column vector $\dot{y}\_{k-1} \in \mathbb{R}^{d\_{k-1}}$, so each output component of $\dot{y}\_k \in \mathbb{R}^{d\_k}$ is a row of the Jacobian dotted with the incoming tangent:
+
+$$
+\dot{y}_{k,i} = \sum_{j=1}^{d_{k-1}} \frac{\partial f_{k,i}}{\partial y_{k-1,j}} \dot{y}_{k-1,j}, \quad i = 1, \ldots, d_k
+$$
+
 **Reverse mode** propagates a cotangent vector $\bar{y}$ right-to-left:
 
 $$
@@ -153,6 +170,27 @@ $$
 $$
 
 Each step is a **vector-Jacobian product (VJP)**. Requires a forward pass to compute and cache the intermediate $y\_k$ values (needed by the transposed Jacobians), followed by a reverse traversal. Cost is $O(\text{one forward pass})$ per output coordinate.
+
+In matrix form, the transposed Jacobian of stage $k$ is the $d\_{k-1} \times d\_k$ matrix whose row $j$ belongs to input $y\_{k-1,j}$ and column $i$ to output $f\_{k,i}$, again evaluated at the cached $y\_{k-1}$:
+
+$$
+J_{f_k}^\top(y_{k-1}) = \begin{pmatrix}
+\frac{\partial f_{k,1}}{\partial y_{k-1,1}} & \frac{\partial f_{k,2}}{\partial y_{k-1,1}} & \cdots & \frac{\partial f_{k,d_k}}{\partial y_{k-1,1}} \\
+\frac{\partial f_{k,1}}{\partial y_{k-1,2}} & \frac{\partial f_{k,2}}{\partial y_{k-1,2}} & \cdots & \frac{\partial f_{k,d_k}}{\partial y_{k-1,2}} \\
+\vdots & \vdots & \ddots & \vdots \\
+\frac{\partial f_{k,1}}{\partial y_{k-1,d_{k-1}}} & \frac{\partial f_{k,2}}{\partial y_{k-1,d_{k-1}}} & \cdots & \frac{\partial f_{k,d_k}}{\partial y_{k-1,d_{k-1}}}
+\end{pmatrix}
+$$
+
+Column $i$ is the gradient of the single output $f\_{k,i}$ with respect to all inputs. The VJP multiplies this matrix by the cotangent $\bar{y}\_k \in \mathbb{R}^{d\_k}$, so $\bar{y}\_{k-1} \in \mathbb{R}^{d\_{k-1}}$ is a weighted sum of those per-output gradients:
+
+$$
+\bar{y}_{k-1,j} = \sum_{i=1}^{d_k} \frac{\partial f_{k,i}}{\partial y_{k-1,j}} \bar{y}_{k,i}, \quad j = 1, \ldots, d_{k-1}
+$$
+
+When $\bar{y}\_k = \partial \mathcal{L} / \partial y\_k$, this is the scalar chain rule for $\partial \mathcal{L} / \partial y\_{k-1,j}$, summed over every output that $y\_{k-1,j}$ influences.
+
+Neither mode builds these matrices in practice. Each op's JVP or VJP rule computes the product directly. For an elementwise $y\_k = \tanh(y\_{k-1})$, for example, the Jacobian is diagonal and both products reduce to multiplying elementwise by $1 - \tanh^2(y\_{k-1})$.
 
 [Appendix B](#appendix-b--tangent-and-cotangent-vectors) explains why $\dot{x}$ is called a tangent vector and $\bar{y}$ a cotangent vector, and why the reverse sweep uses transposed Jacobians.
 
