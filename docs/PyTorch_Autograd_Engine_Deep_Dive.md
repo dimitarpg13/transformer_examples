@@ -190,7 +190,36 @@ $$
 
 When $\bar{y}\_k = \partial \mathcal{L} / \partial y\_k$, this is the scalar chain rule for $\partial \mathcal{L} / \partial y\_{k-1,j}$, summed over every output that $y\_{k-1,j}$ influences.
 
-Neither mode builds these matrices in practice. Each op's JVP or VJP rule computes the product directly. For an elementwise $y\_k = \tanh(y\_{k-1})$, for example, the Jacobian is diagonal and both products reduce to multiplying elementwise by $1 - \tanh^2(y\_{k-1})$.
+Neither mode builds these matrices in practice. Each op's JVP or VJP rule computes the product directly. Take an elementwise tanh: $y\_{k-1}$ and $y\_k$ are vectors of the same length $d$, and tanh is applied to each component on its own:
+
+$$
+y_{k,i} = \tanh(y_{k-1,i}), \quad i = 1, \ldots, d
+$$
+
+Output $i$ depends only on input $i$, so every off-diagonal entry of the Jacobian is zero:
+
+$$
+\frac{\partial y_{k,i}}{\partial y_{k-1,j}} = \left\lbrace \begin{array}{ll} 1 - \tanh^2(y_{k-1,i}) & i = j \\
+0 & i \ne j \end{array} \right.
+$$
+
+Writing $s\_i = 1 - \tanh^2(y\_{k-1,i})$, the Jacobian for $d = 3$ is
+
+$$
+J_{f_k}(y_{k-1}) = \begin{pmatrix}
+s_1 & 0 & 0 \\
+0 & s_2 & 0 \\
+0 & 0 & s_3
+\end{pmatrix}
+$$
+
+A diagonal matrix is its own transpose, so the JVP and the VJP have the same form, a multiplication component by component:
+
+$$
+\dot{y}_{k,i} = s_i \dot{y}_{k-1,i}, \quad \bar{y}_{k-1,i} = s_i \bar{y}_{k,i}
+$$
+
+Autograd therefore stores only the output $\tanh(y\_{k-1})$, computes $s$ from it, and multiplies elementwise instead of forming a $d \times d$ matrix that is almost all zeros. The same holds for every elementwise op, such as ReLU, sigmoid and exp. Ops that mix components have full Jacobians: for a linear layer $y = W x$ the Jacobian is $W$ itself, and softmax couples every output to every input ([§8.2](#82-the-softmax-jacobian-and-position-coupling)).
 
 [Appendix B](#appendix-b--tangent-and-cotangent-vectors) explains why $\dot{x}$ is called a tangent vector and $\bar{y}$ a cotangent vector, and why the reverse sweep uses transposed Jacobians.
 
