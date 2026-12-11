@@ -171,6 +171,28 @@ $$
 
 Each step is a **vector-Jacobian product (VJP)**. Requires a forward pass to compute and cache the intermediate $y\_k$ values (needed by the transposed Jacobians), followed by a reverse traversal. Cost is $O(\text{one forward pass})$ per output coordinate.
 
+Here $\bar{y}\_k$ is the cotangent at $y\_k$. In the usual backward pass, the last stage outputs the scalar loss $\mathcal{L}$ and the sweep is seeded with $\bar{\mathcal{L}} = 1$, so each cotangent is the gradient of the loss with respect to that activation:
+
+$$
+\bar{y}_k = (\partial \mathcal{L} / \partial y_k)^\top = \nabla_{y_k} \mathcal{L}
+$$
+
+The transpose is there because $\partial \mathcal{L} / \partial y\_k$ is strictly the $1 \times d\_k$ Jacobian of a scalar function, which is a row, while $\bar{y}\_k$ stores the same numbers as a column with the shape of $y\_k$. That is why the reverse step is written $J^\top \bar{y}$, and why `.grad` always has the shape of its tensor. In PyTorch, $\bar{y}\_k$ is what `y_k.grad` holds after `loss.backward()`, provided `y_k.retain_grad()` was called on that intermediate tensor ([§3.3](#33-the-grad-accumulator)).
+
+The reverse sweep itself does not need a loss. It pulls back whatever seed $\bar{y}\_n$ it starts from:
+
+$$
+\bar{y}_k = J_{f_{k+1}}^\top J_{f_{k+2}}^\top \cdots J_{f_n}^\top \bar{y}_n
+$$
+
+With the seed $\bar{y}\_n = (\partial \mathcal{L} / \partial y\_n)^\top$, or $\bar{y}\_n = 1$ when $y\_n$ is the loss itself, the chain rule makes this the loss gradient above. With an arbitrary seed $v$, as in `y.backward(gradient=v)` or `torch.autograd.grad(y, y_k, grad_outputs=v)` for a non-scalar output ([§5.4](#54-multiple-output-tensors-and-grad_outputs)), it is the gradient of the scalar $v^\top y\_n$:
+
+$$
+\bar{y}_k = \nabla_{y_k} (v^\top y_n)
+$$
+
+So the loss gradient is the special case in which the seed comes from a loss. In general, $\bar{y}\_k$ answers the question "how does the seeded combination of the outputs change when $y\_k$ changes?"
+
 In matrix form, the transposed Jacobian of stage $k$ is the $d\_{k-1} \times d\_k$ matrix whose row $j$ belongs to input $y\_{k-1,j}$ and column $i$ to output $f\_{k,i}$, again evaluated at the cached $y\_{k-1}$:
 
 $$
