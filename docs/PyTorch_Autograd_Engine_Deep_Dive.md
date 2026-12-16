@@ -1675,13 +1675,63 @@ $$
 df_x : T_x \mathbb{R}^n \to T_y \mathbb{R}^m, \quad \dot{x} \mapsto J \dot{x}
 $$
 
-Forward mode applies the pushforward one stage at a time: $\dot{y}\_k = J\_{f\_k} \dot{y}\_{k-1}$ is the velocity of the curve after stage $k$. Equivalently, $J \dot{x}$ is the first-order term of a perturbation along $\dot{x}$:
+Forward mode applies the pushforward one stage at a time: $\dot{y}\_k = J\_{f\_k} \dot{y}\_{k-1}$ is the velocity of the curve after stage $k$. The rest of this section shows how a program can compute these velocities without ever forming a Jacobian.
+
+**The velocity is a Taylor coefficient.** The argument above works for any curve with velocity $\dot{x}$, so choose the simplest one, the straight line $\gamma(t) = x + t \dot{x}$. Expanding $f(\gamma(t))$ in powers of $t$ around $t = 0$ gives an ordinary one-variable Taylor series, whose first-order coefficient is the derivative computed above:
 
 $$
-f(x + \epsilon \dot{x}) = f(x) + \epsilon J \dot{x} + O(\epsilon^2)
+f(x + t \dot{x}) = f(x) + t \left. \frac{d}{dt} f(\gamma(t)) \right|_{t=0} + O(t^2) = f(x) + t J \dot{x} + O(t^2)
 $$
 
-This is also how forward mode is implemented. Carry the pair $(x, \dot{x})$ as a dual number $x + \epsilon \dot{x}$ with the rule $\epsilon^2 = 0$, evaluate the program on it, and the coefficient of $\epsilon$ in the output is $J \dot{x}$. PyTorch uses the same vocabulary: `torch.autograd.forward_ad.make_dual(x, x_dot)` builds such a dual tensor, and `torch.func.jvp(f, primals, tangents)` takes the tangents as an argument.
+So the Jacobian-vector product $J \dot{x}$ is the linear part of how $f$ responds when $x$ is nudged along $\dot{x}$. Finite differences estimate it by picking a small real $t$ and computing $(f(x + t \dot{x}) - f(x)) / t$. That estimate carries the $O(t)$ remainder as an error, and subtracting two nearly equal numbers loses floating-point precision.
+
+**Keeping only the first-order term: dual numbers.** Forward mode extracts the coefficient exactly instead. It replaces the real number $t$ by a formal symbol $\epsilon$ defined by the rule $\epsilon^2 = 0$, in the same way that the imaginary unit $i$ is defined by $i^2 = -1$. Numbers of the form $a + \epsilon b$ are called dual numbers. The rule deletes every term of order two or higher as soon as it appears, so each value carries exactly two components: its primal value $a$ and its tangent $b$. Nothing is approximated. The deleted terms never contribute to the coefficient of $\epsilon$, so that coefficient is the exact derivative. Three small cases show the mechanics:
+
+$$
+(x + \epsilon \dot{x})^2 = x^2 + 2 x \dot{x} \epsilon + \dot{x}^2 \epsilon^2 = x^2 + 2 x \dot{x} \epsilon
+$$
+
+$$
+(a + \epsilon \dot{a})(b + \epsilon \dot{b}) = ab + (a \dot{b} + \dot{a} b) \epsilon
+$$
+
+$$
+\sin(x + \epsilon \dot{x}) = \sin x + \epsilon \dot{x} \cos x
+$$
+
+The first coefficient is $f'(x) \dot{x}$ for $f(x) = x^2$. The second is the product rule, produced by the algebra alone. The third holds because every term of the Taylor series of sine beyond the linear one contains $\epsilon^2$. In general, for any differentiable $f$, the rule turns the Taylor expansion above into an exact identity:
+
+$$
+f(x + \epsilon \dot{x}) = f(x) + \epsilon J \dot{x}
+$$
+
+**Why evaluating on dual numbers is forward mode.** Composition needs no extra machinery. If stage $k-1$ outputs the dual number $y\_{k-1} + \epsilon \dot{y}\_{k-1}$, stage $k$ returns
+
+$$
+f_k(y_{k-1} + \epsilon \dot{y}_{k-1}) = f_k(y_{k-1}) + \epsilon J_{f_k} \dot{y}_{k-1} = y_k + \epsilon \dot{y}_k
+$$
+
+which is the forward-mode step $\dot{y}\_k = J\_{f\_k} \dot{y}\_{k-1}$, computed alongside the primal value $y\_k$. Running the whole program on the input $x + \epsilon \dot{x}$ therefore performs the left-to-right recursion of [§2.2](#22-forward-mode-vs-reverse-mode-ad) stage by stage, with the chain rule supplied by the arithmetic. The coefficient of $\epsilon$ in the final output is $J \dot{x}$: one JVP per forward pass.
+
+**Where this lives in PyTorch.** Dual numbers describe PyTorch's forward-mode API, not the `backward()` engine that the rest of this document covers. `torch.autograd.forward_ad.make_dual(x, x_dot)` builds a dual tensor holding the primal $x$ and the tangent $\dot{x}$. Every op called on dual tensors computes the primal output and, through its forward-derivative (JVP) formula, the output tangent, which is the coefficient of $\epsilon$. `unpack_dual` reads the tangent back out:
+
+```python
+import torch
+import torch.autograd.forward_ad as fwAD
+
+x = torch.tensor([0.5, -1.0, 2.0])
+x_dot = torch.tensor([1.0, 0.0, 0.0])     # tangent: nudge the first input only
+
+with fwAD.dual_level():
+    dual_x = fwAD.make_dual(x, x_dot)      # x + eps * x_dot
+    dual_y = torch.sin(dual_x) * dual_x    # each op propagates (primal, tangent)
+    y, y_dot = fwAD.unpack_dual(dual_y)    # y_dot = J x_dot
+
+expected = (torch.cos(x) * x + torch.sin(x)) * x_dot   # product rule by hand
+torch.testing.assert_close(y_dot, expected)
+```
+
+`torch.func.jvp(f, primals, tangents)` wraps the same mechanism in a functional interface. `loss.backward()` uses neither dual numbers nor this expansion: it propagates cotangents with transposed Jacobians, as described in [B.3](#b3-why-reverse-mode-uses-the-transpose-pushforward-and-pullback). [B.4](#b4-the-pairing-invariant-and-the-dot-product-test) shows that the two modes compute the same derivative information, read in opposite directions.
 
 ### B.2 Cotangent vectors are linear measurements of tangent vectors
 
