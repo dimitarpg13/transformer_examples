@@ -85,6 +85,13 @@
   - [B.4 The pairing invariant and the dot-product test](#b4-the-pairing-invariant-and-the-dot-product-test)
   - [B.5 Why the distinction matters: change of coordinates](#b5-why-the-distinction-matters-change-of-coordinates)
   - [B.6 Summary](#b6-summary)
+- [Appendix C — `backward()` and `autograd.grad()`: two ways to request a VJP](#appendix-c--backward-and-autogradgrad-two-ways-to-request-a-vjp)
+  - [C.1 What both calls compute](#c1-what-both-calls-compute)
+  - [C.2 How far the sweep goes](#c2-how-far-the-sweep-goes)
+  - [C.3 When to use `backward(gradient=v)`](#c3-when-to-use-backwardgradientv)
+  - [C.4 When to use `autograd.grad(..., grad_outputs=v)`](#c4-when-to-use-autogradgrad-grad_outputsv)
+  - [C.5 Pitfalls](#c5-pitfalls)
+  - [C.6 Summary](#c6-summary)
 - [20. References](#20-references)
 
 ---
@@ -185,7 +192,7 @@ $$
 \bar{y}_k = J_{f_{k+1}}^\top J_{f_{k+2}}^\top \cdots J_{f_n}^\top \bar{y}_n
 $$
 
-With the seed $\bar{y}\_n = (\partial \mathcal{L} / \partial y\_n)^\top$, or $\bar{y}\_n = 1$ when $y\_n$ is the loss itself, the chain rule makes this the loss gradient above. With an arbitrary seed $v$, as in `y.backward(gradient=v)` or `torch.autograd.grad(y, y_k, grad_outputs=v)` for a non-scalar output ([§5.4](#54-multiple-output-tensors-and-grad_outputs)), it is the gradient of the scalar $v^\top y\_n$:
+With the seed $\bar{y}\_n = (\partial \mathcal{L} / \partial y\_n)^\top$, or $\bar{y}\_n = 1$ when $y\_n$ is the loss itself, the chain rule makes this the loss gradient above. With an arbitrary seed $v$, as in `y.backward(gradient=v)` or `torch.autograd.grad(y, y_k, grad_outputs=v)` for a non-scalar output ([§5.4](#54-multiple-output-tensors-and-grad_outputs), [Appendix C](#appendix-c--backward-and-autogradgrad-two-ways-to-request-a-vjp)), it is the gradient of the scalar $v^\top y\_n$:
 
 $$
 \bar{y}_k = \nabla_{y_k} (v^\top y_n)
@@ -520,7 +527,7 @@ The gradient $\bar{c}$ has shape $(3, 4)$, but $a$ has shape $(3, 1)$. Autograd 
 
 ### 5.4 Multiple output tensors and grad_outputs
 
-`.backward()` on a scalar seeds the reverse walk with $\bar{\mathcal{L}} = 1$. For non-scalar outputs, you must supply a "seed" cotangent vector via the `grad_tensors` argument:
+`.backward()` on a scalar seeds the reverse walk with $\bar{\mathcal{L}} = 1$. For non-scalar outputs, you must supply a "seed" cotangent vector via the `gradient` argument:
 
 ```python
 y = f(x)                  # y is a tensor, not a scalar
@@ -528,7 +535,7 @@ v = torch.ones_like(y)    # or any weighting vector
 y.backward(gradient=v)    # equivalent to (y * v).sum().backward()
 ```
 
-This computes the VJP $\bar{x} = J\_f^\top v$, which is why the mathematically canonical form of autograd is `torch.autograd.grad(outputs, inputs, grad_outputs=v)`: given a $v$, compute the VJP.
+This computes the VJP $\bar{x} = J\_f^\top v$, which is why the mathematically canonical form of autograd is `torch.autograd.grad(outputs, inputs, grad_outputs=v)`: given a $v$, compute the VJP. [Appendix C](#appendix-c--backward-and-autogradgrad-two-ways-to-request-a-vjp) compares the two calls and shows when to use each.
 
 ---
 
@@ -1854,6 +1861,269 @@ SGD uses $G = I$, natural gradient uses the Fisher information matrix, and Adam'
 
 ---
 
+## Appendix C — `backward()` and `autograd.grad()`: two ways to request a VJP
+
+[§2.2](#22-forward-mode-vs-reverse-mode-ad) and [§5.4](#54-multiple-output-tensors-and-grad_outputs) use two calls with a seed vector $v$, where $y$ is a non-scalar output and $y\_k$ is an intermediate tensor on the way to it:
+
+```python
+y.backward(gradient=v)
+torch.autograd.grad(y, y_k, grad_outputs=v)
+```
+
+Both run the same reverse sweep from the same seed, and for any given tensor they produce the same numbers. They differ in two ways: which tensors get a gradient, and where that gradient goes.
+
+- **`y.backward(gradient=v)`** sweeps back to every leaf that $y$ depends on and *adds* the results to the leaves' `.grad` buffers. It returns `None`.
+- **`torch.autograd.grad(y, y_k, grad_outputs=v)`** sweeps back only as far as $y\_k$ and *returns* the result. It writes to no `.grad` buffer.
+
+### C.1 What both calls compute
+
+Take $y = f(x)$ with $x \in \mathbb{R}^n$, $y \in \mathbb{R}^m$ and Jacobian $J = J\_f(x)$. Given a seed $v$ with the shape of $y$, both calls compute the vector-Jacobian product
+
+$$
+\bar{x} = J^\top v = \sum_{i=1}^{m} v_i \nabla_x y_i = \nabla_x \left( \sum_{i=1}^{m} v_i y_i \right)
+$$
+
+This can be read in two equivalent ways:
+
+- It is a weighted sum of the gradients of the individual outputs, and $v\_i$ is the weight of output $y\_i$.
+- It is the ordinary gradient of the scalar $v^\top y$, with $v$ held constant.
+
+Neither call returns the Jacobian. A non-scalar $y$ has one gradient per component, and a single reverse sweep can only deliver one combination of them. The seed says which combination you want. For a scalar $y$ the only sensible default is 1, so PyTorch lets you omit it; for any other shape, omitting it raises `grad can be implicitly created only for scalar outputs`.
+
+| Seed $v$ | What you get |
+|---|---|
+| omitted ($y$ is a scalar) | the gradient of $y$ |
+| `torch.ones_like(y)` | the gradient of `y.sum()` |
+| the unit vector $e\_i$ | the gradient of the single output $y\_i$, which is row $i$ of $J$ |
+| $\partial \mathcal{L} / \partial y$ | the gradient of the loss $\mathcal{L}$ with respect to $x$, by the chain rule |
+
+**A worked example.** Let $x = (x\_1, x\_2)$ and $y = (x\_1 x\_2, x\_1^2, 3 x\_2)$. At $x = (2, 3)$ the Jacobian is
+
+$$
+J = \begin{pmatrix} x_2 & x_1 \cr 2 x_1 & 0 \cr 0 & 3 \end{pmatrix} = \begin{pmatrix} 3 & 2 \cr 4 & 0 \cr 0 & 3 \end{pmatrix}
+$$
+
+With the seed $v = (1, 10, 100)$, each component of $\bar{x}$ is a column of $J$ dotted with $v$:
+
+$$
+\bar{x}_1 = 1 \cdot 3 + 10 \cdot 4 + 100 \cdot 0 = 43, \quad \bar{x}_2 = 1 \cdot 2 + 10 \cdot 0 + 100 \cdot 3 = 302
+$$
+
+Both calls return these numbers, in different places:
+
+```python
+import torch
+
+def f(x):
+    return torch.stack([x[0] * x[1], x[0] ** 2, 3 * x[1]])
+
+x = torch.tensor([2.0, 3.0], requires_grad=True)
+v = torch.tensor([1.0, 10.0, 100.0])
+
+result = f(x).backward(gradient=v)
+print(result)      # None
+print(x.grad)      # tensor([ 43., 302.])
+
+x.grad = None
+x_bar, = torch.autograd.grad(f(x), x, grad_outputs=v)
+print(x_bar)       # tensor([ 43., 302.])
+print(x.grad)      # None -- nothing was accumulated
+```
+
+`autograd.grad` returns a tuple with one entry per requested input, even when there is only one. Hence the comma in `x_bar, =`, or the `[0]` used in [§14.1](#141-create_graphtrue-and-second-order-gradients).
+
+### C.2 How far the sweep goes
+
+For the chain $x \to y\_1 \to \cdots \to y\_k \to \cdots \to y\_n = y$ of [§2.2](#22-forward-mode-vs-reverse-mode-ad), naming $y\_k$ as the input stops the sweep there:
+
+$$
+\bar{y}_k = J_{f_{k+1}}^\top \cdots J_{f_n}^\top v
+$$
+
+`y.backward(gradient=v)` passes through the same $\bar{y}\_k$, discards it once it has been used, and continues down to the leaves:
+
+$$
+\bar{x} = J_{f_1}^\top \cdots J_{f_k}^\top \bar{y}_k
+$$
+
+```mermaid
+flowchart LR
+    subgraph bw ["y.backward(gradient=v)"]
+        Y_A["y, seeded with v"] -.-> D_A["..."] -.-> YK_A["y_k: gradient passes through"] -.-> E_A["..."] -.-> X_A["leaves: result added to .grad"]
+    end
+    subgraph gr ["torch.autograd.grad(y, y_k, grad_outputs=v)"]
+        Y_B["y, seeded with v"] -.-> D_B["..."] -.-> YK_B["y_k: result returned, sweep ends"]
+    end
+```
+
+In a real network each stage also has parameters. They are leaves, so `backward()` fills the `.grad` of every one of them, while `autograd.grad` with `y_k` as its only input leaves them all alone:
+
+```python
+import torch
+
+torch.manual_seed(0)
+W1 = torch.randn(2, 4, requires_grad=True)
+W2 = torch.randn(4, 3, requires_grad=True)
+x = torch.tensor([2.0, 3.0], requires_grad=True)
+v = torch.tensor([1.0, 10.0, 100.0])
+
+# autograd.grad: the gradient at y_k, and no side effects
+y_k = torch.tanh(x @ W1)
+y = y_k @ W2
+y_k_bar, = torch.autograd.grad(y, y_k, grad_outputs=v)
+torch.testing.assert_close(y_k_bar, W2 @ v)            # J^T v for the last stage, by hand
+assert x.grad is None and W1.grad is None and W2.grad is None
+
+# backward: every leaf gets a gradient; y_k keeps one only because we ask for it
+y_k = torch.tanh(x @ W1)
+y = y_k @ W2
+y_k.retain_grad()
+y.backward(gradient=v)
+torch.testing.assert_close(y_k.grad, y_k_bar)          # the same numbers
+assert all(t.grad is not None for t in (x, W1, W2))
+```
+
+The full comparison:
+
+| | `y.backward(gradient=v)` | `torch.autograd.grad(y, y_k, grad_outputs=v)` |
+|---|---|---|
+| Tensors that get a gradient | every leaf with `requires_grad=True` that $y$ depends on | only the tensors you name, leaf or not |
+| Where the result goes | added to `.grad`; the call returns `None` | returned as a tuple; no `.grad` changes |
+| Gradient at an intermediate $y\_k$ | only with `y_k.retain_grad()` beforehand | returned directly |
+| Part of the graph that runs | all of it, down to the leaves | only the nodes between $y$ and $y\_k$ |
+| Running it for a second graph | adds to the first result | gives an independent result |
+| A tensor that $y$ does not depend on | its `.grad` is left as it was | raises an error, unless `allow_unused=True` (returns `None`) or `materialize_grads=True` (returns zeros) |
+| Name of the seed argument | `gradient` | `grad_outputs` |
+| DistributedDataParallel | gradients are averaged across processes | returns the local gradient only |
+
+Three rules are the same for both. The seed must have the shape of $y$. The graph is freed afterwards unless you pass `retain_graph=True`. And `create_graph=True` makes the result itself differentiable.
+
+`backward()` also accepts a list of target tensors. `y.backward(gradient=v, inputs=[y_k])` writes to `y_k.grad` and to nothing else, which leaves only one difference between the two calls: one accumulates, the other returns.
+
+### C.3 When to use `backward(gradient=v)`
+
+Use `backward()` when the gradients are meant for an optimizer. The optimizer reads `.grad` ([§10.1](#101-the-grad-buffer-is-a-shared-contract)), and adding up contributions from several sweeps is exactly what you want ([§11.4](#114-gradient-accumulation)). Most training code calls it on a scalar loss and never needs a seed.
+
+The seed matters when **the loss lives in a different graph from the model**. Somebody has already computed $v = \partial \mathcal{L} / \partial y$, and what remains is to carry it through the model. Pipeline parallelism works this way: each device receives the gradient of its output from the next device and seeds its own backward with it. So does gradient caching for contrastive training (Gao et al., reference 14), shown here.
+
+InfoNCE couples every pair in the batch ([§9.3](#93-in-batch-negatives-and-gradient-distribution)), so you cannot split the batch into micro-batches and add up their losses. But the coupling goes only through the embeddings. Compute $\partial \mathcal{L} / \partial z$ for the whole batch of embeddings $z$ first, then push it through the encoder one chunk at a time:
+
+```python
+import torch
+import torch.nn.functional as F
+
+torch.manual_seed(0)
+encoder = torch.nn.Linear(16, 8)
+x = torch.randn(32, 16)                        # 16 queries followed by their 16 documents
+
+def info_nce(z):
+    z = F.normalize(z, dim=1)
+    return F.cross_entropy(z[:16] @ z[16:].T / 0.05, torch.arange(16))
+
+# Reference: one graph that holds the encoder activations of the whole batch
+info_nce(encoder(x)).backward()
+reference = encoder.weight.grad.clone()
+encoder.zero_grad()
+
+# 1. Encode everything without building a graph
+with torch.no_grad():
+    z = encoder(x)
+z.requires_grad_(True)
+
+# 2. Differentiate the loss with respect to the embeddings only
+v, = torch.autograd.grad(info_nce(z), z)       # v = dL/dz, shape (32, 8)
+
+# 3. Re-encode chunk by chunk, seeding each backward with its slice of v
+for x_chunk, v_chunk in zip(x.split(8), v.split(8)):
+    encoder(x_chunk).backward(gradient=v_chunk)
+
+torch.testing.assert_close(encoder.weight.grad, reference)
+```
+
+The example uses both calls for what each does best. Step 2 wants one particular gradient as a value, so it uses `autograd.grad`. Step 3 wants the parameter gradients of all chunks added together, so it uses `backward`. Encoder activations are only ever held for one chunk. An encoder with dropout would need the same random state in steps 1 and 3.
+
+### C.4 When to use `autograd.grad(..., grad_outputs=v)`
+
+Use `autograd.grad` when the gradient is a value you want to work with, not an update for an optimizer.
+
+**A gradient at one activation.** Saliency maps, Grad-CAM and similar probes need $\partial y / \partial y\_k$ for one hidden layer. `autograd.grad` returns it without touching the parameters' `.grad`, so the probe can run in the middle of training without corrupting the next optimizer step. The example in C.2 is this case.
+
+**A gradient inside the forward pass.** Some models use a gradient as part of their computation: a force $-\nabla\_h V\_\theta(h)$ derived from a learned potential, or a gradient penalty in the loss. Training must then differentiate *through* that gradient, which requires `create_graph=True`:
+
+```python
+import torch
+
+torch.manual_seed(0)
+V = torch.nn.Sequential(torch.nn.Linear(4, 32), torch.nn.Tanh(), torch.nn.Linear(32, 1))
+h = torch.randn(8, 4, requires_grad=True)
+target = torch.randn(8, 4)
+
+energy = V(h)                                  # shape (8, 1): one energy per row
+grad_V, = torch.autograd.grad(energy, h, grad_outputs=torch.ones_like(energy),
+                              create_graph=True)
+h_next = h - 0.1 * grad_V                      # one step along the force -grad_V
+
+loss = ((h_next - target) ** 2).mean()
+loss.backward()                                # fills .grad of V's parameters, through the force
+assert V[0].weight.grad is not None
+```
+
+Here the seed of ones is not a shortcut that loses information. Row $b$ of `energy` depends only on row $b$ of `h`, so the gradient of the sum, read row by row, is each row's own gradient. `torch.autograd.grad(energy.sum(), h, ...)` is the same call in a different spelling. Without `create_graph=True` the code still runs, but `grad_V` becomes a constant: the parameters of `V` get no gradient, and nothing warns you.
+
+**A Hessian-vector product.** The output of the first call is a vector, so the second call needs a seed, and the seed is the vector you want to multiply by:
+
+```python
+import torch
+
+w = torch.tensor([1.0, 2.0], requires_grad=True)
+u = torch.tensor([1.0, -1.0])
+
+loss = w[0] ** 2 * w[1]                                        # Hessian [[2 w2, 2 w1], [2 w1, 0]]
+g, = torch.autograd.grad(loss, w, create_graph=True)
+Hu, = torch.autograd.grad(g, w, grad_outputs=u)
+print(Hu)                                                      # tensor([2., 2.])
+```
+
+**A partial derivative instead of a total one.** The tensor you name decides which paths count. Suppose each position $t$ of a sequence reads a running sum of all positions up to $t$, and $V$ depends on both the sum and the position itself:
+
+```python
+import torch
+
+h = torch.tensor([1.0, 2.0, 3.0], requires_grad=True)
+context = h.cumsum(0)                          # [1, 3, 6]: position t reads positions 0..t
+h_in = h.clone()                               # same values, separate node in the graph
+V = (context * h_in).sum()
+
+total, = torch.autograd.grad(V, h, retain_graph=True)
+partial, = torch.autograd.grad(V, h_in)
+print(total)       # tensor([7., 8., 9.])
+print(partial)     # tensor([1., 3., 6.])
+```
+
+Differentiating with respect to `h` follows both paths and gives the total derivative. Position 0 receives 7, of which only 1 comes from its own term. The other 6 arrive through `context` from every position that reads it, including the later ones. In a causal model, a force computed this way would leak information from the future. Differentiating with respect to the copy `h_in` follows only the direct path and gives the partial derivative at fixed context. `context` is still connected to `h`, so a loss computed further on can train through it, which would not be the case had we written `h.detach().cumsum(0)`.
+
+### C.5 Pitfalls
+
+- **Using `backward()` for a diagnostic.** It adds to the `.grad` of every parameter it reaches, and the next `optimizer.step()` uses the sum. Nothing raises an error. Use `autograd.grad`, or pass `inputs=`.
+- **Calling `autograd.grad` twice on one graph.** The first call frees the buffers it used, even if it stopped at $y\_k$. A later `torch.autograd.grad(y, x, grad_outputs=v)` then fails with `Trying to backward through the graph a second time`. Pass `retain_graph=True` to the first call, or request both at once with `torch.autograd.grad(y, [y_k, x], grad_outputs=v)`.
+- **Naming a tensor that is not in the graph of $y$.** `y_k[:2]` or `y_k.clone()`, created after $y$ was computed, is a new node that $y$ never used. The call raises `One of the differentiated Tensors appears to not have been used in the graph`. Name the same tensor object that the forward pass used.
+- **Using `backward(create_graph=True)` for second derivatives.** It stores a differentiable gradient in `.grad`, which creates a reference cycle between the parameter and its gradient. PyTorch warns that this can leak memory and recommends `autograd.grad` instead.
+- **Using `autograd.grad` for training under DistributedDataParallel.** DDP averages gradients when they are accumulated into `.grad` ([§17](#17-distributed-autograd-brief)). `autograd.grad` never accumulates, so each process gets the gradient of its own shard.
+- **Combining `autograd.grad` with reentrant checkpointing.** `torch.utils.checkpoint` with `use_reentrant=True` ([§11.2](#112-activation-checkpointing)) raises an error under `autograd.grad` and under `backward(inputs=...)`. Use `use_reentrant=False`.
+
+### C.6 Summary
+
+| You want | Call |
+|---|---|
+| gradients for `optimizer.step()` | `loss.backward()` |
+| to continue a backward pass whose gradient $v = \partial \mathcal{L} / \partial y$ was computed elsewhere | `y.backward(gradient=v)` |
+| the gradient at one activation, with no side effects | `torch.autograd.grad(y, y_k, grad_outputs=v)` |
+| a gradient that is part of the model or of the loss | `torch.autograd.grad(..., create_graph=True)` |
+| a Hessian-vector product | two nested `autograd.grad` calls, the second seeded with the vector |
+| one row of the Jacobian | either call, with $v = e\_i$; for the whole matrix, `torch.func.jacrev` ([§14.2](#142-torchfuncgrad-jacrev-and-vmap)) |
+
+---
+
 ## 20. References
 
 1. Paszke et al., *PyTorch: An Imperative Style, High-Performance Deep Learning Library*, NeurIPS 2019.
@@ -1869,3 +2139,4 @@ SGD uses $G = I$, natural gradient uses the Fisher information matrix, and Adam'
 11. van der Merwe et al., *AOTAutograd*, PyTorch 2.0 blog, 2023.
 12. Bradbury et al., *JAX: Autograd and XLA*, 2018–present — canonical reference implementation of a functional AD system, referenced by `torch.func`.
 13. *PyTorch Autograd mechanics documentation*: <https://pytorch.org/docs/stable/notes/autograd.html>.
+14. Gao, Zhang, Han & Callan, *Scaling Deep Contrastive Learning Batch Size under Memory Limited Setup*, RepL4NLP 2021, arXiv:2101.06983 (gradient caching).
